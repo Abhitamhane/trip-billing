@@ -30,6 +30,7 @@ npm run dev -- --host
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format
 - PDF invoice export (`Bill.pdf`) matching the printed invoice layout (Letter, portrait); the business name, contact details, billing address and default customer come from `src/config.js`
+- Click a trip in the billing register (or press ✎) to see its slip photo and scanned text in **OCR output**. **Open photo at full size** shows it in a popup on the same page. Photos are kept in this browser only; they are not part of the JSON backup
 - JSON backup and restore
 - Indian-number amount-in-words calculation
 
