@@ -672,6 +672,11 @@ export default function App() {
                   <tr><td colSpan="11" className="empty">No trips added yet</td></tr>
                 )}
               </tbody>
+              {trips.length > 0 && (
+                <tfoot>
+                  <tr><td colSpan="11">Total trips: {trips.length}</td></tr>
+                </tfoot>
+              )}
             </table>
           </div>
 
