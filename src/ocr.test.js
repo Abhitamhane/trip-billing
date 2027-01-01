@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { hasThcNumber, sortTrips } from './config.js';
+import { editError, hasThcNumber, sortTrips } from './config.js';
 import { runInParallel } from './parallel.js';
 import { cleanTableImage, rotateImage } from './image.js';
 import { combineReadings, readPage, readValue } from './ocr.js';
@@ -79,6 +79,14 @@ test('matches a THC number already in the register however it was typed', () => 
   assert.equal(hasThcNumber([slip], ' pne 91201444'), true);
   assert.equal(hasThcNumber([slip], 'PNE-91201445'), false);
   assert.equal(hasThcNumber([{ thcNumber: '' }], ''), false);
+});
+
+test('allows an edit that keeps its own THC number but not one that takes another', () => {
+  const original = { thcNumber: 'PNE-1', vehicleNumber: 'MH14AB1234' };
+  const trips = [original, { thcNumber: 'PNE-2' }];
+  assert.equal(editError(trips, original, { ...original, freight: '900' }), '');
+  assert.match(editError(trips, original, { ...original, thcNumber: 'pne 2' }), /already in the billing register/);
+  assert.match(editError(trips, original, { thcNumber: '', vehicleNumber: '' }), /Enter at least/);
 });
 
 test('sorts by booking date, then THC number, with undated trips last', () => {

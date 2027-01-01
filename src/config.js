@@ -34,6 +34,15 @@ export const hasThcNumber = (trips, thcNumber) =>
 export const duplicateMessage = thcNumber =>
   `THC Number ${thcNumber} is already in the billing register, so it was not added.`;
 
+/** Why an edit of `original` cannot be saved, or '' if it can. */
+export function editError(trips, original, draft) {
+  if (!draft.thcNumber && !draft.vehicleNumber) return 'Enter at least a THC Number or Vehicle Number.';
+  if (hasThcNumber(trips.filter(trip => trip !== original), draft.thcNumber)) {
+    return `THC Number ${draft.thcNumber} is already in the billing register, so the change was not saved.`;
+  }
+  return '';
+}
+
 // Dates are DD-MM-YYYY; trips without one go last.
 const dateKey = date => date ? date.split('-').reverse().join('-') : '9999';
 

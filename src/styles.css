@@ -42,7 +42,7 @@ main { max-width: 1380px; margin: 0 auto; padding: 24px 38px 48px; }
 .section-heading, .register-heading { display: flex; align-items: flex-start; justify-content: space-between; }
 .eyebrow { color: #718078; text-transform: uppercase; font-size: 10px; font-weight: 800; letter-spacing: 1.2px; }
 .section-heading h2, .register-heading h2 { margin: 4px 0 0; font-size: 18px; letter-spacing: -0.3px; }
-.capture-row { display: flex; align-items: center; gap: 8px; margin-top: 16px; }
+.capture-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 16px; }
 .scan-button { border: 1px dashed #9bb1a5; background: #f8faf8; min-width: 230px; color: #245d49; }
 .camera-icon { font-size: 20px; line-height: 1; }
 .queue-count { background: #edf4f0; color: #245d49; border-radius: 20px; padding: 6px 10px; font-size: 12px; font-weight: 800; }
@@ -94,6 +94,14 @@ tbody tr:last-child td { border-bottom: 0; }
 .balance { color: #245d49; font-weight: 800; }
 .remove { width: 26px; height: 26px; border: 0; border-radius: 50%; background: transparent; color: #9aa69f; font-size: 18px; }
 .remove:hover { background: #f1e8e5; color: #9b4b3d; }
+.remove:disabled { opacity: 0.35; cursor: not-allowed; }
+.row-actions { white-space: nowrap; position: sticky; right: 0; background: #fff; }
+.editing-row .row-actions { background: #f4f8f6; }
+.editing-row input[aria-label="THC Number"] { min-width: 120px; }
+.row-actions .button { min-height: 30px; padding: 0 10px; margin-right: 4px; font-size: 12px; }
+.editing-row td { padding: 8px 4px; background: #f4f8f6; }
+.editing-row input { width: 100%; min-width: 72px; height: 32px; border: 1px solid #c5d3ca; border-radius: 6px; background: #fff; padding: 0 6px; color: #1b2b25; }
+.editing-row input[type="date"] { min-width: 118px; }
 .empty { height: 100px; text-align: center; color: #97a39d; }
 .totals { display: grid; grid-template-columns: repeat(3, 180px); justify-content: end; gap: 8px; margin-top: 12px; }
 .totals div { border: 1px solid #e1e8e3; border-radius: 8px; padding: 8px 10px; display: flex; flex-direction: column; }

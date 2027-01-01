@@ -1,10 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CUSTOMER, EMPTY_TRIP, duplicateMessage, hasThcNumber, settleTrip, sortTrips } from './config';
+import { DEFAULT_CUSTOMER, EMPTY_TRIP, duplicateMessage, editError, hasThcNumber, settleTrip, sortTrips } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 import { runInParallel } from './parallel';
 
 const STORAGE_KEY = 'trip-billing-register-v1';
+
+// The register columns that can be edited, in table order.
+const EDIT_COLUMNS = [
+  ['bookingDate', 'Date', 'date'],
+  ['vehicleNumber', 'Vehicle Number', 'text'],
+  ['thcNumber', 'THC Number', 'text'],
+  ['from', 'From', 'text'],
+  ['to', 'To', 'text'],
+  ['weight', 'Weight', 'number'],
+  ['articles', 'Articles', 'number'],
+  ['freight', 'Freight', 'number'],
+];
 
 // Date pickers use YYYY-MM-DD, while slips and bills use DD-MM-YYYY; this converts either way.
 const flipDate = date => date.split('-').reverse().join('-');
@@ -43,6 +55,8 @@ export default function App() {
     }
   });
   const [trips, setTrips] = useState(saved.trips);
+  // The register row being edited: the saved trip and its unsaved values.
+  const [editing, setEditing] = useState(null);
   const [manualForm, setManualForm] = useState({ ...EMPTY_TRIP });
   const [queue, setQueue] = useState([]);
   const [activeIndex, setActiveIndex] = useState(-1);
@@ -57,6 +71,7 @@ export default function App() {
   const [isOpening, setIsOpening] = useState(false);
   const busy = isReadingAll || isOpening;
   const cameraRef = useRef(null);
+  const uploadRef = useRef(null);
   const pdfRef = useRef(null);
   // Read all runs across many renders, so it checks duplicates against the latest register.
   const tripsRef = useRef(trips);
@@ -151,6 +166,32 @@ export default function App() {
 
   function removeTrip(target) {
     setTrips(previous => previous.filter(trip => trip !== target));
+    if (editing?.original === target) setEditing(null);
+  }
+
+  function editTrip(field, value) {
+    setEditing(previous => ({ ...previous, draft: settleTrip({ ...previous.draft, [field]: value }), error: '' }));
+  }
+
+  function saveEdit() {
+    const { original, draft } = editing;
+    const error = editError(trips, original, draft);
+    if (error) {
+      setEditing({ ...editing, error });
+      return;
+    }
+    setTrips(previous => previous.map(trip => trip === original ? draft : trip));
+    setEditing(null);
+    setStatus('Trip updated.');
+  }
+
+  function editKeys(event) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      saveEdit();
+    } else if (event.key === 'Escape') {
+      setEditing(null);
+    }
   }
 
   async function processFiles(files) {
@@ -316,6 +357,7 @@ export default function App() {
         const saved = JSON.parse(reader.result);
         if (!Array.isArray(saved.trips)) throw new Error('Backup is missing the trips list.');
         setTrips(saved.trips.map(settleTrip));
+        setEditing(null);
         setCustomer(saved.customer || DEFAULT_CUSTOMER);
         setStorageError(false);
         setStatus('Backup restored.');
@@ -373,7 +415,10 @@ export default function App() {
           <div className="capture-row">
             <button className="button scan-button" disabled={busy} onClick={() => cameraRef.current?.click()}>
               <span className="camera-icon" aria-hidden="true">◎</span>
-              {listed.length ? 'Add photos' : 'Choose or capture photos'}
+              Take photo
+            </button>
+            <button className="button secondary" disabled={busy} onClick={() => uploadRef.current?.click()}>
+              Upload photos
             </button>
             <button className="button secondary" disabled={busy} onClick={() => pdfRef.current?.click()}>
               {isOpening ? 'Opening...' : 'Add PDF'}
@@ -382,6 +427,19 @@ export default function App() {
               ref={pdfRef}
               type="file"
               accept=".pdf,application/pdf"
+              multiple
+              hidden
+              disabled={busy}
+              onChange={event => {
+                processFiles(event.target.files);
+                event.target.value = '';
+              }}
+            />
+            {/* No `capture`, so phones offer the gallery and files instead of only the camera. */}
+            <input
+              ref={uploadRef}
+              type="file"
+              accept="image/*"
               multiple
               hidden
               disabled={busy}
@@ -510,6 +568,8 @@ export default function App() {
             </div>
           </div>
 
+          {editing?.error && <div className="form-error" role="alert">{editing.error}</div>}
+
           <div className="table-wrap">
             <table>
               <thead>
@@ -519,12 +579,35 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>
-                {sortedTrips.map((trip, index) => (
+                {sortedTrips.map((trip, index) => editing?.original === trip ? (
+                  // A fixed key keeps the cursor in place if slips being read add rows above.
+                  <tr key="editing" className="editing-row" onKeyDown={editKeys}>
+                    {EDIT_COLUMNS.map(([field, label, type]) => (
+                      <td key={field}>
+                        <input
+                          type={type}
+                          aria-label={label}
+                          autoFocus={field === 'bookingDate'}
+                          value={type === 'date' ? flipDate(editing.draft[field] || '') : editing.draft[field] || ''}
+                          onChange={event => editTrip(field, type === 'date' ? flipDate(event.target.value) : event.target.value)}
+                        />
+                      </td>
+                    ))}
+                    <td>{editing.draft.advance}</td><td className="balance">{editing.draft.balance}</td>
+                    <td className="row-actions">
+                      <button className="button primary" onClick={saveEdit}>Save</button>
+                      <button className="button secondary" onClick={() => setEditing(null)}>Cancel</button>
+                    </td>
+                  </tr>
+                ) : (
                   <tr key={`${trip.thcNumber}-${index}`}>
                     <td>{trip.bookingDate}</td><td>{trip.vehicleNumber}</td><td>{trip.thcNumber}</td>
                     <td>{trip.from}</td><td>{trip.to}</td><td>{trip.weight}</td><td>{trip.articles}</td>
                     <td>{trip.freight}</td><td>{trip.advance}</td><td className="balance">{trip.balance}</td>
-                    <td><button className="remove" onClick={() => removeTrip(trip)} aria-label={`Remove trip ${index + 1}`}>×</button></td>
+                    <td className="row-actions">
+                      <button className="remove" disabled={Boolean(editing)} onClick={() => setEditing({ original: trip, draft: trip, error: '' })} aria-label={`Edit trip ${index + 1}`} title="Edit">✎</button>
+                      <button className="remove" onClick={() => removeTrip(trip)} aria-label={`Remove trip ${index + 1}`} title="Remove">×</button>
+                    </td>
                   </tr>
                 ))}
                 {!trips.length && (

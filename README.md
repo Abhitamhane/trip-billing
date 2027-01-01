@@ -25,6 +25,7 @@ npm run dev -- --host
 - Added slips leave the photo list, so it shows only the ones still to be handled
 - The billing register, CSV and PDF are sorted by booking date, then THC Number
 - A THC Number already in the billing register is not added again, and an error is shown
+- Edit a saved trip with ✎ in the billing register, then **Save** (or Enter) or **Cancel** (or Escape); a THC Number used by another trip is rejected
 - Freight advance is always 0 and the balance always equals the freight, including for saved trips and restored backups
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format
@@ -34,7 +35,7 @@ npm run dev -- --host
 
 OCR runs locally in the browser and does not require an API key. The first scan may need internet access while Tesseract downloads its language and worker assets.
 
-Select multiple photos and choose **Read all**. Trips with all required fields and no OCR warnings are added automatically. Select any photo marked **Needs review** to check its values and OCR text before saving it. The scanner uses the manifest's total articles and weight, not a single consignment row. Retrying or adding photos does not rescan previously added trips.
+Use **Take photo** to open a phone's camera, or **Upload photos** to pick saved images from the gallery or files. Select multiple photos and choose **Read all**. Trips with all required fields and no OCR warnings are added automatically. Select any photo marked **Needs review** to check its values and OCR text before saving it. The scanner uses the manifest's total articles and weight, not a single consignment row. Retrying or adding photos does not rescan previously added trips.
 
 OCR can misread even complete-looking values. Check the register against the slips before exporting. Photos taken straight-on, with the manifest filling the frame and all text in focus, generally work better. Cropped, blurred, or distorted photos may require manual entry.
 
