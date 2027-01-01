@@ -9,6 +9,8 @@ export const BILLING_ADDRESS = [
   'N.S.Phadke Road,Andheri (East), Mumbai - 400069.',
 ];
 export const DEFAULT_CUSTOMER = 'M/S OPTION LOGISTICS';
+// Used when no vehicle number can be read from a slip.
+export const DEFAULT_VEHICLE = 'MH14JL9364';
 
 export const EMPTY_TRIP = {
   bookingDate: '',

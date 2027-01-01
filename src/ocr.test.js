@@ -60,6 +60,17 @@ test('does not let differing stray text block a matching place name', () => {
   assert.deepEqual(result.warnings, []);
 });
 
+test('fills the default vehicle number only when none was read', () => {
+  const { vehicleNumber, ...unread } = pass();
+  const missing = combineReadings([unread, unread]);
+  assert.equal(missing.fields.vehicleNumber, 'MH14JL9364');
+  assert.equal(missing.defaultVehicle, true);
+  assert.deepEqual(missing.warnings, []);
+  const other = combineReadings([pass({ vehicleNumber: 'MH12AB1234' }), pass({ vehicleNumber: 'MH12AB1234' })]);
+  assert.equal(other.fields.vehicleNumber, 'MH12AB1234');
+  assert.equal(other.defaultVehicle, false);
+});
+
 test('flags evenly split and single readings', () => {
   const split = combineReadings([pass(), pass(), pass({ weight: '1000' }), pass({ weight: '1000' })]);
   assert.ok(split.warnings.includes('Conflicting readings for total weight'));

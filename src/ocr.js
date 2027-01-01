@@ -1,5 +1,5 @@
 import { createWorker } from 'tesseract.js';
-import { settleTrip } from './config.js';
+import { DEFAULT_VEHICLE, settleTrip } from './config.js';
 import { cleanTableImage, cropImage, resizeImage, rotateImage } from './image.js';
 
 const LABELS = {
@@ -218,10 +218,12 @@ export function combineReadings(passes) {
   if (fields.freight && balances.length && !balances.some(reading => reading.value === fields.freight)) {
     warnings.push('Verify freight: the printed balance is different');
   }
+  const defaultVehicle = !fields.vehicleNumber;
+  if (defaultVehicle) fields.vehicleNumber = DEFAULT_VEHICLE;
   for (const field of REQUIRED) {
     if (!fields[field]) warnings.push(`Missing ${NAMES[field]}`);
   }
-  return { fields: settleTrip(fields), warnings };
+  return { fields: settleTrip(fields), warnings, defaultVehicle };
 }
 
 function labelScore(data) {

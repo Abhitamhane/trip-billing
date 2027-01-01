@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CUSTOMER, EMPTY_TRIP, duplicateMessage, editError, hasThcNumber, settleTrip, sortTrips } from './config';
+import { DEFAULT_CUSTOMER, DEFAULT_VEHICLE, EMPTY_TRIP, duplicateMessage, editError, hasThcNumber, settleTrip, sortTrips } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 import { runInParallel } from './parallel';
@@ -22,6 +22,8 @@ const EDIT_COLUMNS = [
 const flipDate = date => date.split('-').reverse().join('-');
 
 const isReviewable = item => ['Needs review', 'Duplicate', 'Failed'].includes(item?.status);
+
+const DEFAULT_VEHICLE_NOTE = `Vehicle number not detected, so ${DEFAULT_VEHICLE} was filled in`;
 
 // The slip to show after `from`: one that is ready for review, otherwise any still unread.
 function nextSlip(items, from) {
@@ -82,7 +84,9 @@ export default function App() {
   const form = active ? { ...EMPTY_TRIP, ...active.fields } : manualForm;
   const locked = active?.status === 'Added' || active?.status === 'Scanning' ||
     (isReadingAll && active?.status === 'Waiting');
-  const slipNote = active?.error || active?.warnings?.join('; ') ||
+  const usedDefault = active?.defaultVehicle && form.vehicleNumber === DEFAULT_VEHICLE;
+  const slipNote = active?.error ||
+    [usedDefault && DEFAULT_VEHICLE_NOTE, ...(active?.warnings || [])].filter(Boolean).join('; ') ||
     (active?.status === 'Scanning' ? 'Still reading this slip...' :
       isReadingAll && active?.status === 'Waiting' ? 'This slip is waiting to be read.' : '');
   const isDuplicate = !locked && hasThcNumber(trips, form.thcNumber);
@@ -233,6 +237,7 @@ export default function App() {
     let doneCount = 0;
     let addedCount = 0;
     let reviewCount = 0;
+    let defaultCount = 0;
     setProgress(1);
     setStatus(`Reading ${items.length} slip(s). Review each one as soon as it is ready.`);
 
@@ -252,13 +257,14 @@ export default function App() {
           tripsRef.current = [...tripsRef.current, trip];
           setTrips(previous => [...previous, trip]);
           addedCount++;
+          if (result.defaultVehicle) defaultCount++;
         } else {
           reviewCount++;
           if (duplicate) duplicates.push(trip.thcNumber);
         }
         patchItem(index, {
           status: complete ? 'Added' : duplicate ? 'Duplicate' : 'Needs review',
-          fields: trip, text: result.text, warnings: result.warnings,
+          fields: trip, text: result.text, warnings: result.warnings, defaultVehicle: result.defaultVehicle,
         });
       } catch (error) {
         reviewCount++;
@@ -275,7 +281,8 @@ export default function App() {
     setIsReadingAll(false);
     const held = reviewCount ? ` ${reviewCount} slip(s) held for review.` : '';
     const skipped = duplicates.length ? ` Duplicate THC Number not added: ${duplicates.join(', ')}.` : '';
-    setStatus(`${addedCount} trip(s) added.${held}${skipped}`);
+    const defaulted = defaultCount ? ` ${defaultCount} added with default vehicle number ${DEFAULT_VEHICLE}.` : '';
+    setStatus(`${addedCount} trip(s) added.${held}${skipped}${defaulted}`);
   }
 
   async function scanCurrent() {
@@ -289,7 +296,7 @@ export default function App() {
       const result = await scanImage(active.file, value => setProgress(value));
       patchItem(index, {
         status: 'Needs review', fields: { ...EMPTY_TRIP, ...result.fields },
-        text: result.text, warnings: result.warnings,
+        text: result.text, warnings: result.warnings, defaultVehicle: result.defaultVehicle,
       });
       setStatus(result.warnings.length ? '' : 'Review the extracted values before saving.');
     } catch (error) {
