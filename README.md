@@ -15,6 +15,16 @@ To open it from another phone or laptop on the same Wi-Fi:
 npm run dev -- --host
 ```
 
+## Start screen
+
+The app opens on three choices:
+
+1. **Trip Billing Register**: the slip scanning and billing flow described below.
+2. **Create Invoice**
+3. **Create Estimate / Quotation**
+
+Invoices and quotations have transport lines (date, vehicle, from, to, weight, freight), optional GST % and GSTIN, automatic numbers (`INV-001`, `QT-001`), a saved list you can reopen, and PDF download. The total is rounded to whole rupees. They are stored in this browser and included in the register's **Backup** and **Restore**.
+
 ## Features
 
 - Manual trip entry
@@ -30,13 +40,13 @@ npm run dev -- --host
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format
 - PDF invoice export (`Bill.pdf`) matching the printed invoice layout (Letter, portrait); the business name, contact details, billing address and default customer come from `src/config.js`
-- Click a trip in the billing register (or press ✎) to see its slip photo and scanned text in **OCR output**. **Open photo at full size** shows it in a popup on the same page. Photos are kept in this browser only; they are not part of the JSON backup
+- The eye icon on a billing register row opens that trip's slip photo in a popup, fitted to the screen, without leaving your place in the page. **Rotate** turns a sideways photo a quarter turn at a time (the saved photo is not changed). Photos are kept in this browser only; they are not part of the JSON backup
 - JSON backup and restore
 - Indian-number amount-in-words calculation
 
 OCR runs locally in the browser and does not require an API key. The first scan may need internet access while Tesseract downloads its language and worker assets.
 
-Use **Take photo** to open a phone's camera, or **Upload photos** to pick saved images from the gallery or files. Select multiple photos and choose **Read all**. Trips with all required fields and no OCR warnings are added automatically. Select any photo marked **Needs review** to check its values and OCR text before saving it. The scanner uses the manifest's total articles and weight, not a single consignment row. Retrying or adding photos does not rescan previously added trips.
+Use **Take photo** to open a phone's camera, or **Upload photos** to pick saved images from the gallery or files. Select multiple photos and choose **Read all**. Trips with all required fields and no OCR warnings are added automatically. Select any photo marked **Needs review** to check its values and OCR text before saving it. The scanner uses the manifest's total articles and weight, not a single consignment row. Retrying or adding photos does not rescan previously added trips. **Remove duplicates** clears, in one click, the scans whose THC Number is already in the register or repeats an earlier scan in the list.
 
 OCR can misread even complete-looking values. Check the register against the slips before exporting. Photos taken straight-on, with the manifest filling the frame and all text in focus, generally work better. Cropped, blurred, or distorted photos may require manual entry.
 

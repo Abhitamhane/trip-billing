@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { editError, hasThcNumber, sortTrips } from './config.js';
+import { duplicateSlips, editError, hasThcNumber, sortTrips } from './config.js';
 import { runInParallel } from './parallel.js';
 import { cleanTableImage, rotateImage } from './image.js';
 import { combineReadings, readPage, readValue } from './ocr.js';
@@ -90,6 +90,15 @@ test('matches a THC number already in the register however it was typed', () => 
   assert.equal(hasThcNumber([slip], ' pne 91201444'), true);
   assert.equal(hasThcNumber([slip], 'PNE-91201445'), false);
   assert.equal(hasThcNumber([{ thcNumber: '' }], ''), false);
+});
+
+test('picks out slips already registered and later copies, keeping the first', () => {
+  const item = (thcNumber, status = 'Needs review') => ({ status, fields: { thcNumber } });
+  const registered = item('PNE-1', 'Duplicate');
+  const first = item('PNE-2');
+  const copy = item('pne 2');
+  const items = [registered, first, copy, item(''), item(''), { status: 'Waiting' }];
+  assert.deepEqual([...duplicateSlips(items, [{ thcNumber: 'PNE-1' }])], [registered, copy]);
 });
 
 test('allows an edit that keeps its own THC number but not one that takes another', () => {

@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CUSTOMER, DEFAULT_VEHICLE, EMPTY_TRIP, duplicateMessage, editError, hasThcNumber, settleTrip, sortTrips } from './config';
+import { DEFAULT_CUSTOMER, DEFAULT_VEHICLE, EMPTY_TRIP, duplicateMessage, duplicateSlips, editError, hasThcNumber, settleTrip, sortTrips } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 import { runInParallel } from './parallel';
 import PhotoViewer from './PhotoViewer';
+import { loadDocuments, storeDocuments } from './documents';
 import { deleteSlip, loadSlip, newSlipId, saveSlip } from './slipStore';
 
 const STORAGE_KEY = 'trip-billing-register-v1';
@@ -61,11 +62,8 @@ export default function App() {
   const [trips, setTrips] = useState(saved.trips);
   // The register row being edited: the saved trip and its unsaved values.
   const [editing, setEditing] = useState(null);
-  // The register trip whose slip is shown in the OCR panel, and that slip once loaded.
-  const [selected, setSelected] = useState(null);
-  const [loaded, setLoaded] = useState({});
-  const ocrRef = useRef(null);
-  // The photo open in the popup. Held separately so a finishing read cannot swap it.
+  // The photo open in the popup, as { file }; no file means none was saved. Held separately
+  // so a finishing read cannot swap it.
   const [viewing, setViewing] = useState(null);
   const [manualForm, setManualForm] = useState({ ...EMPTY_TRIP });
   const [queue, setQueue] = useState([]);
@@ -99,31 +97,20 @@ export default function App() {
       isReadingAll && active?.status === 'Waiting' ? 'This slip is waiting to be read.' : '');
   const isDuplicate = !locked && hasThcNumber(trips, form.thcNumber);
   const pendingCount = queue.filter(item => item.status === 'Waiting').length;
-  // undefined while loading, null when no slip was saved for the trip.
-  const selectedSlip = !selected?.slipId ? null : loaded.id === selected.slipId ? loaded.slip : undefined;
-  const shownFile = selected ? selectedSlip?.file : active?.file;
+  const duplicateItems = duplicateSlips(queue, trips);
   // Added slips are already in the register, so only the rest are listed.
   const listed = queue.map((item, index) => ({ item, index })).filter(({ item }) => item.status !== 'Added');
   const activePosition = listed.findIndex(({ index }) => index === activeIndex);
 
   useEffect(() => {
-    if (!shownFile) {
+    if (!active?.file) {
       setPreviewUrl('');
       return;
     }
-    const url = URL.createObjectURL(shownFile);
+    const url = URL.createObjectURL(active.file);
     setPreviewUrl(url);
     return () => URL.revokeObjectURL(url);
-  }, [shownFile]);
-
-  useEffect(() => {
-    const id = selected?.slipId;
-    if (!id) return;
-    let cancelled = false;
-    const show = slip => { if (!cancelled) setLoaded({ id, slip: slip || null }); };
-    loadSlip(id).then(show, () => show(null));
-    return () => { cancelled = true; };
-  }, [selected?.slipId]);
+  }, [active?.file]);
 
   // Move on to a ready slip when there is nothing to review on the current one.
   useEffect(() => {
@@ -168,13 +155,12 @@ export default function App() {
     return { ...trip, slipId };
   }
 
-  function reviewTrip(trip) {
-    setSelected(trip);
-    ocrRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  async function viewSlip(trip) {
+    const slip = trip.slipId ? await loadSlip(trip.slipId).catch(() => null) : null;
+    setViewing({ file: slip?.file });
   }
 
   function updateField(field, value) {
-    setSelected(null);
     const apply = fields => settleTrip({ ...EMPTY_TRIP, ...fields, [field]: value });
     if (!active) {
       setManualForm(apply);
@@ -203,7 +189,6 @@ export default function App() {
   function removeTrip(target) {
     setTrips(previous => previous.filter(trip => trip !== target));
     if (editing?.original === target) setEditing(null);
-    if (selected === target) setSelected(null);
     if (target.slipId) deleteSlip(target.slipId).catch(() => {});
   }
 
@@ -219,7 +204,6 @@ export default function App() {
       return;
     }
     setTrips(previous => previous.map(trip => trip === original ? draft : trip));
-    if (selected === original) setSelected(draft);
     setEditing(null);
     setStatus('Trip updated.');
   }
@@ -254,7 +238,6 @@ export default function App() {
       }
     }
     setIsOpening(false);
-    setSelected(null);
     setStatus(errors.join('; ') || (images.length ? `${images.length} slip(s) loaded. Click Read all.` : ''));
     if (!images.length) return;
     const items = images.map(file => ({ file, name: file.name, status: 'Waiting', progress: 0 }));
@@ -346,10 +329,19 @@ export default function App() {
   }
 
   function showNext(items) {
-    setSelected(null);
     const next = nextSlip(items, activeIndex);
     setActiveIndex(next);
     if (next < 0 && !isReadingAll) setStatus('Photo queue complete.');
+  }
+
+  function removeDuplicates() {
+    const remaining = queue.filter(item => !duplicateItems.has(item));
+    // Stay on the current slip, or move to the next one left if it was removed.
+    const current = remaining.indexOf(active);
+    const next = current >= 0 ? current : remaining.findIndex(item => item.status !== 'Added');
+    setQueue(remaining);
+    setActiveIndex(next);
+    setStatus(`${duplicateItems.size} duplicate scan(s) removed.`);
   }
 
   function saveAndNext() {
@@ -392,7 +384,16 @@ export default function App() {
   }
 
   function exportBackup() {
-    downloadFile(JSON.stringify({ trips, customer }, null, 2), 'trip-billing-backup.json', 'application/json');
+    const backup = { trips, customer };
+    // Invoices and estimates are included unless their stored data cannot be read.
+    for (const [key, type] of [['invoices', 'invoice'], ['estimates', 'estimate']]) {
+      try {
+        backup[key] = loadDocuments(type);
+      } catch {
+        setStatus(`The backup does not include ${key}: their saved data could not be read.`);
+      }
+    }
+    downloadFile(JSON.stringify(backup, null, 2), 'trip-billing-backup.json', 'application/json');
   }
 
   function restoreBackup(file) {
@@ -404,8 +405,9 @@ export default function App() {
         if (!Array.isArray(saved.trips)) throw new Error('Backup is missing the trips list.');
         setTrips(saved.trips.map(settleTrip));
         setEditing(null);
-        setSelected(null);
         setCustomer(saved.customer || DEFAULT_CUSTOMER);
+        if (Array.isArray(saved.invoices)) storeDocuments('invoice', saved.invoices);
+        if (Array.isArray(saved.estimates)) storeDocuments('estimate', saved.estimates);
         setStorageError(false);
         setStatus('Backup restored.');
       } catch (error) {
@@ -437,6 +439,7 @@ export default function App() {
           </div>
         </div>
         <div className="header-actions">
+          <a className="button secondary" href="#/">Home</a>
           <label className="button secondary">
             Restore
             <input type="file" accept=".json,application/json" disabled={isReadingAll} onChange={event => restoreBackup(event.target.files[0])} hidden />
@@ -514,6 +517,9 @@ export default function App() {
                   {isReadingAll ? 'Reading...' : `Read all (${pendingCount})`}
                 </button>
                 <button className="button secondary" onClick={scanCurrent} disabled={!active || busy || active.status === 'Added'}>Read selected</button>
+                {duplicateItems.size > 0 && (
+                  <button className="button secondary" onClick={removeDuplicates} disabled={busy}>Remove duplicates ({duplicateItems.size})</button>
+                )}
               </>
             )}
           </div>
@@ -528,7 +534,7 @@ export default function App() {
                 <button
                   key={`${item.name}-${index}`}
                   className={`queue-item ${index === activeIndex ? 'active' : ''}`}
-                  onClick={() => { setSelected(null); setActiveIndex(index); }}
+                  onClick={() => setActiveIndex(index)}
                 >
                   <span>{position + 1}</span>
                   <div><strong>{item.name}</strong><small>{item.status}</small></div>
@@ -579,30 +585,26 @@ export default function App() {
             </form>
           </section>
 
-          <aside className="ocr-panel" ref={ocrRef}>
+          <aside className="ocr-panel">
             <div className="section-heading">
               <div>
                 <span className="eyebrow">OCR output</span>
-                <h2>{selected ? `Register: ${selected.thcNumber || selected.vehicleNumber}` : 'Text read from the slip'}</h2>
+                <h2>Text read from the slip</h2>
               </div>
-              {selected && <button className="remove" onClick={() => setSelected(null)} aria-label="Close register slip" title="Close">×</button>}
             </div>
             {previewUrl && (
-              <button type="button" className={`slip-preview ${selected ? 'reviewing' : ''}`} onClick={() => setViewing(shownFile)}>
-                <img src={previewUrl} alt={selected ? `Slip for ${selected.thcNumber}` : `Selected slip: ${active?.name}`} />
+              <button type="button" className="slip-preview" onClick={() => setViewing({ file: active.file })}>
+                <img src={previewUrl} alt={`Selected slip: ${active?.name}`} />
                 <span>Open photo at full size</span>
               </button>
             )}
-            {selected && selectedSlip === null && (
-              <div className="status">No slip photo is saved for this trip. It was typed in, added before photos were kept, or scanned in another browser.</div>
-            )}
             <textarea
-              value={(selected ? selectedSlip?.text : active?.text) || ''}
-              readOnly={Boolean(selected) || !active}
+              value={active?.text || ''}
+              readOnly={!active}
               onChange={event => patchItem(activeIndex, { text: event.target.value })}
               placeholder="Scanned text will appear here..."
             />
-            {!selected && slipNote && <div className="status">{slipNote}</div>}
+            {slipNote && <div className="status">{slipNote}</div>}
             {status && <div className="status" role="status">{status}</div>}
           </aside>
         </div>
@@ -651,19 +653,17 @@ export default function App() {
                     </td>
                   </tr>
                 ) : (
-                  <tr
-                    key={`${trip.thcNumber}-${index}`}
-                    className={selected === trip ? 'trip-row selected' : 'trip-row'}
-                    tabIndex={0}
-                    title="Show this trip's slip in OCR output"
-                    onClick={() => reviewTrip(trip)}
-                    onKeyDown={event => { if (event.key === 'Enter' && event.target === event.currentTarget) reviewTrip(trip); }}
-                  >
+                  <tr key={`${trip.thcNumber}-${index}`}>
                     <td>{trip.bookingDate}</td><td>{trip.vehicleNumber}</td><td>{trip.thcNumber}</td>
                     <td>{trip.from}</td><td>{trip.to}</td><td>{trip.weight}</td><td>{trip.articles}</td>
                     <td>{trip.freight}</td><td>{trip.advance}</td><td className="balance">{trip.balance}</td>
-                    <td className="row-actions" onClick={event => event.stopPropagation()}>
-                      <button className="remove" disabled={Boolean(editing)} onClick={() => { setSelected(trip); setEditing({ original: trip, draft: trip, error: '' }); }} aria-label={`Edit trip ${index + 1}`} title="Edit">✎</button>
+                    <td className="row-actions">
+                      <button className="remove" onClick={() => viewSlip(trip)} aria-label={`View slip of trip ${index + 1}`} title="View slip photo">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+                          <path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z" /><circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
+                      <button className="remove" disabled={Boolean(editing)} onClick={() => setEditing({ original: trip, draft: trip, error: '' })} aria-label={`Edit trip ${index + 1}`} title="Edit">✎</button>
                       <button className="remove" onClick={() => removeTrip(trip)} aria-label={`Remove trip ${index + 1}`} title="Remove">×</button>
                     </td>
                   </tr>
@@ -683,7 +683,7 @@ export default function App() {
           <p className="amount-words">Amount in words: {amountInWords(totals.balance)}</p>
         </section>
       </main>
-      {viewing && <PhotoViewer file={viewing} onClose={() => setViewing(null)} />}
+      {viewing && <PhotoViewer file={viewing.file} onClose={() => setViewing(null)} />}
     </div>
   );
 }

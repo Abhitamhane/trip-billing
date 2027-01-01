@@ -33,6 +33,17 @@ const thcKey = value => String(value || '').replace(/[^a-z0-9]/gi, '').toUpperCa
 export const hasThcNumber = (trips, thcNumber) =>
   Boolean(thcKey(thcNumber)) && trips.some(trip => thcKey(trip.thcNumber) === thcKey(thcNumber));
 
+/** Read slips whose THC number is in the register or on an earlier slip still in the list. */
+export function duplicateSlips(items, trips) {
+  const seen = [...trips];
+  return new Set(items.filter(item => {
+    if (item.status !== 'Duplicate' && item.status !== 'Needs review') return false;
+    if (hasThcNumber(seen, item.fields?.thcNumber)) return true;
+    seen.push(item.fields || {});
+    return false;
+  }));
+}
+
 export const duplicateMessage = thcNumber =>
   `THC Number ${thcNumber} is already in the billing register, so it was not added.`;
 
