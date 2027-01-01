@@ -32,6 +32,4 @@ Select multiple photos and choose **Read all**. Trips with all required fields a
 
 OCR can misread even complete-looking values. Check the register against the slips before exporting. Photos taken straight-on, with the manifest filling the frame and all text in focus, generally work better. Cropped, blurred, or distorted photos may require manual entry.
 
-Large images are also scanned at a reduced size. Values found in only one scan, or values that disagree, are flagged for review. The extra pass improves some photos but does not guarantee that all fields will be read.
-
-The scanner also enlarges some uncertain route and vehicle readings and, where it can identify the table layout, the total row. An inferred date or a value found by a close-up scan must be checked against the photo; these trips are not added automatically. Missing or unclear totals and amounts must be entered manually.
+Sideways and upside-down photos are turned automatically. Table borders are removed before reading, and each value is read several times, including close up. A value that is read only once, disagrees between readings, or needed correction is flagged, and that trip is not added automatically. Missing or unclear values must be entered manually.

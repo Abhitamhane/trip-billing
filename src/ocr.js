@@ -1,15 +1,23 @@
 import { createWorker } from 'tesseract.js';
+import { cleanTableImage, cropImage, resizeImage, rotateImage } from './image.js';
 
 const LABELS = {
-  thcNumber: /\b(?:manifest|thc)\s*(?:no\.?|number)\s*[:#-]?\s*/i,
-  bookingDate: /\b(?:manifest|booking)\s*date\s*[:#-]?\s*/i,
-  from: /\bmanifest\s*from\s*[:#-]?\s*/i,
-  to: /\bmanifest\s*to\s*[:#-]?\s*/i,
-  vehicleNumber: /\bvehicle\s*(?:no\.?|number)\s*[:#-]?\s*/i,
-  freight: /\bfreight\s*amount\s*[:#-]?\s*/i,
-  advance: /\bfreight\s*advance\s*[:#-]?\s*/i,
-  balance: /\bfreight\s*balance\s*[:#-]?\s*/i,
+  thcNumber: ['manifest', 'no'],
+  bookingDate: ['manifest', 'date'],
+  from: ['manifest', 'from'],
+  to: ['manifest', 'to'],
+  vehicleNumber: ['vehicle', 'no'],
+  freight: ['freight', 'amount'],
+  advance: ['freight', 'advance'],
+  balance: ['freight', 'balance'],
 };
+// Labels that are not exported, but mark where a neighbouring value must end.
+const OTHER_LABELS = [
+  ['manifest', 'time'], ['vendor', 'name'], ['delivery', 'branch'],
+  ['driver', 'mobile'], ['vehicle', 'make'], ['loadingcapacity'],
+];
+// Labels printed side by side, used to measure how tilted the photo is.
+const SAME_ROW = [['thcNumber', 'from'], ['from', 'to'], ['freight', 'advance'], ['advance', 'balance']];
 
 const REQUIRED = ['thcNumber', 'bookingDate', 'vehicleNumber', 'from', 'to', 'weight', 'articles', 'freight', 'advance', 'balance'];
 const NAMES = {
@@ -18,141 +26,200 @@ const NAMES = {
   freight: 'freight', advance: 'advance', balance: 'balance',
 };
 
-function isLabel(text) {
-  return Object.values(LABELS).some(pattern => pattern.test(text)) ||
-    /\b(?:vendor|driver|delivery|loading|vehicle make|manifest time|remarks)\b/i.test(text);
-}
-
 function cleanValue(field, value) {
-  const text = value.replace(/^[\s:|#-]+|[\s|]+$/g, '').trim();
+  // With borders removed, a bar or bracket stuck to the end of a place name is a misread "I".
+  const repaired = field === 'from' || field === 'to' ? value.replace(/(?<=[A-Z]{2})[|\]]/g, 'I') : value;
+  const text = repaired.replace(/^[^A-Za-z0-9]+|[^A-Za-z0-9]+$/g, '');
   if (field === 'bookingDate') {
-    const match = text.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})(?!\d)/);
+    const match = text.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/);
     if (!match) return '';
-    const day = Number(match[1]);
-    const month = Number(match[2]);
-    const year = Number(match[3]);
+    const [, day, month, year] = match;
     const date = new Date(Date.UTC(year, month - 1, day));
-    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
-    return `${match[1].padStart(2, '0')}-${match[2].padStart(2, '0')}-${match[3]}`;
+    if (date.getUTCMonth() !== month - 1 || date.getUTCDate() !== Number(day)) return '';
+    return `${day.padStart(2, '0')}-${month.padStart(2, '0')}-${year}`;
   }
   if (field === 'thcNumber') {
-    const match = text.match(/^([A-Z]{2,6})[- ]\s*(\d(?:\s*\d){4,11})(?![A-Za-z0-9])(?!\s*\d)/i);
+    const match = text.match(/^([A-Z]{2,6})[- ]\s*(\d(?:\s*\d){4,11})$/i);
     return match ? `${match[1].toUpperCase()}-${match[2].replace(/\s/g, '')}` : '';
   }
-  if (field === 'vehicleNumber') return text.match(/^[A-Z]{2}\s*\d{2}\s*[A-Z]{1,3}\s*\d{4}\b/i)?.[0].replace(/\s/g, '').toUpperCase() || '';
+  if (field === 'vehicleNumber') {
+    const compact = text.replace(/[\s.-]/g, '').toUpperCase();
+    return /^[A-Z]{2}\d{2}[A-Z]{1,3}\d{4}$/.test(compact) ? compact : '';
+  }
   if (['freight', 'advance', 'balance', 'weight', 'articles'].includes(field)) {
-    return text.match(/^(?:0|[1-9]\d*)(?:\.\d{1,2})?(?![\d.:A-Za-z])/)?.[0] || '';
+    return /^(?:0|[1-9]\d*)(?:\.\d{1,2})?$/.test(text) ? text : '';
   }
-  if (isLabel(text) || !/^[A-Za-z][A-Za-z .'-]*$/.test(text)) return '';
-  return text.toUpperCase();
+  return /^[A-Za-z][A-Za-z .'-]*[A-Za-z]$/.test(text) ? text.toUpperCase() : '';
 }
 
-function lineConfidence(line) {
-  return Number.isFinite(line.confidence) ? line.confidence : 0;
-}
-
-function rightOfLabel(label, lines) {
-  if (!label.bbox) return null;
-  const height = Math.max(1, label.bbox.y1 - label.bbox.y0);
-  const candidates = lines.filter(line => {
-    if (line === label || !line.bbox || isLabel(line.text)) return false;
-    const dx = line.bbox.x0 - label.bbox.x1;
-    const dy = (line.bbox.y0 + line.bbox.y1 - label.bbox.y0 - label.bbox.y1) / 2;
-    return dx >= 0 && dx < height * 15 && Math.abs(dy) < height * 0.7;
-  });
-  return candidates.sort((a, b) => a.bbox.x0 - b.bbox.x0)[0] || null;
-}
-
-function collectCandidates(field, lines) {
-  const candidates = [];
-  for (const line of lines) {
-    const match = LABELS[field].exec(line.text);
-    if (!match) continue;
-    const inline = line.text.slice(match.index + match[0].length).trim();
-    const inlineValue = cleanValue(field, inline);
-    if (inlineValue) {
-      candidates.push({ value: inlineValue, confidence: lineConfidence(line) });
-      continue;
-    }
-    const adjacent = rightOfLabel(line, lines);
-    const value = adjacent && cleanValue(field, adjacent.text);
-    if (value) candidates.push({ value, confidence: Math.min(lineConfidence(line), lineConfidence(adjacent)) });
+export function readValue(field, text, confidence) {
+  let value = cleanValue(field, text);
+  let repaired = false;
+  if (!value && field === 'vehicleNumber') {
+    // Number plates never use the letter I, so a "1" after the series letter is an "L".
+    const plate = text.replace(/[^A-Za-z0-9]/g, '').toUpperCase().match(/^([A-Z]{2}\d{2}[A-Z])1(\d{4})$/);
+    if (plate) [value, repaired] = [`${plate[1]}L${plate[2]}`, true];
   }
-  return candidates;
+  return value ? { value, confidence, repaired } : null;
 }
 
-function totalCandidates(lines, words) {
-  const total = lines.find(line => /\btotal\b/i.test(line.text) && !/\bfreight\b/i.test(line.text));
-  if (!total) return {};
-  const inline = total.text.match(/\btotal\b\s*[:|]?\s*(\d+)\s*[| ]+\s*(\d+(?:\.\d+)?)/i);
-  if (inline) return {
-    articles: { value: inline[1], confidence: lineConfidence(total) },
-    weight: { value: inline[2], confidence: lineConfidence(total) },
-  };
-  if (!total.bbox) return {};
-  const height = Math.max(1, total.bbox.y1 - total.bbox.y0);
-  const values = words.filter(word => word.bbox && word.bbox.x0 > total.bbox.x1 &&
-    Math.abs((word.bbox.y0 + word.bbox.y1 - total.bbox.y0 - total.bbox.y1) / 2) < height * 1.5 &&
-    /^\d+(?:\.\d+)?$/.test(word.text))
+const letters = word => word.text.toLowerCase().replace(/[^a-z]/g, '');
+const centre = box => (box.y0 + box.y1) / 2;
+
+function findLabel(tokens, words) {
+  const matches = [];
+  for (const first of words) {
+    if (letters(first) !== tokens[0]) continue;
+    const box = { ...first.bbox };
+    const height = box.y1 - box.y0;
+    const found = tokens.slice(1).every(token => {
+      const next = words.find(word => letters(word) === token &&
+        word.bbox.x0 >= box.x1 - height * 0.3 && word.bbox.x0 - box.x1 < height * 2 &&
+        Math.abs(centre(word.bbox) - centre(box)) < height);
+      if (next) box.x1 = next.bbox.x1;
+      return Boolean(next);
+    });
+    if (found) matches.push(box);
+  }
+  return matches;
+}
+
+function analyse(data) {
+  const words = (data.words || []).filter(word => word.bbox && /[A-Za-z0-9-]/.test(word.text));
+  const labels = {};
+  for (const [field, tokens] of Object.entries(LABELS)) labels[field] = findLabel(tokens, words);
+  const all = [...Object.values(labels).flat(), ...OTHER_LABELS.flatMap(tokens => findLabel(tokens, words))];
+  const slopes = SAME_ROW.flatMap(([left, right]) => {
+    const a = labels[left][0];
+    const b = labels[right][0];
+    if (!a || !b || b.x0 <= a.x1) return [];
+    const slope = (centre(b) - centre(a)) / (b.x0 - a.x0);
+    return Math.abs(slope) < 0.08 ? [slope] : [];
+  }).sort((a, b) => a - b);
+  return { words, labels, all, slope: slopes[Math.floor(slopes.length / 2)] || 0 };
+}
+
+// Words on the same printed row as the anchor, to its right and before the next label.
+function wordsAfter(anchor, page) {
+  const height = anchor.y1 - anchor.y0;
+  const startX = (anchor.x0 + anchor.x1) / 2;
+  const onRow = box => Math.abs(centre(box) - centre(anchor) - page.slope * (box.x0 - startX)) < height * 0.9;
+  const end = Math.min(...page.all.filter(box => box.x0 > anchor.x1 && onRow(box)).map(box => box.x0), Infinity);
+  const row = page.words
+    .filter(word => word.bbox.x0 > anchor.x1 && word.bbox.x0 < end - height * 0.3 && onRow(word.bbox))
     .sort((a, b) => a.bbox.x0 - b.bbox.x0);
-  if (values.length < 2) return {};
-  return {
-    articles: { value: values[0].text, confidence: Math.min(lineConfidence(total), lineConfidence(values[0])) },
-    weight: { value: values[1].text, confidence: Math.min(lineConfidence(total), lineConfidence(values[1])) },
+  return { row, end, height };
+}
+
+const findTotal = page => page.words.find(word => letters(word) === 'total');
+
+export function readPage(data) {
+  const page = analyse(data);
+  const readings = {};
+  const add = (field, text, confidence) => {
+    const reading = readValue(field, text, confidence);
+    if (reading) (readings[field] ||= []).push(reading);
   };
-}
-
-function unlabelledHeaderDate(lines) {
-  const manifest = lines.find(line => line.bbox && LABELS.thcNumber.test(line.text));
-  const freight = lines.find(line => line.bbox && LABELS.freight.test(line.text) &&
-    manifest && line.bbox.y0 > manifest.bbox.y0);
-  if (!manifest || !freight) return '';
-  const number = rightOfLabel(manifest, lines);
-  if (!number?.bbox || !cleanValue('thcNumber', number.text)) return '';
-  const tolerance = (manifest.bbox.y1 - manifest.bbox.y0) * 2;
-  const dates = lines.filter(line => line.bbox && line.bbox.y0 > manifest.bbox.y1 &&
-    line.bbox.y1 < freight.bbox.y0 &&
-    Math.abs(line.bbox.x0 - number.bbox.x0) <= tolerance &&
-    !isLabel(line.text))
-    .map(line => cleanValue('bookingDate', line.text.trim()))
-    .filter(Boolean);
-  const unique = [...new Set(dates)];
-  return unique.length === 1 ? unique[0] : '';
-}
-
-export function parseOcrData(data) {
-  const lines = (data.lines || []).filter(line => line?.text?.trim());
-  const words = (data.words || []).filter(word => word?.text?.trim());
-  const fields = {};
-  const warnings = [];
 
   for (const field of Object.keys(LABELS)) {
-    const candidates = collectCandidates(field, lines).sort((a, b) => b.confidence - a.confidence);
-    if (!candidates.length) continue;
-    fields[field] = candidates[0].value;
-    if (new Set(candidates.map(candidate => candidate.value)).size > 1) {
-      warnings.push(`Conflicting readings for ${NAMES[field]}`);
-    } else if (candidates[0].confidence < 85) {
-      warnings.push(`Low-confidence ${NAMES[field]}`);
+    for (const label of page.labels[field]) {
+      const { row, height } = wordsAfter(label, page);
+      if (!row.length || row[0].bbox.x0 - label.x1 > height * 20) continue;
+      // Rows can overlap on a curled page, so stay with the word best aligned to the label.
+      const offset = (from, to) => Math.abs(centre(to) - centre(from) - page.slope * (to.x0 - from.x0));
+      const [first] = row.filter(word => word.bbox.x0 - row[0].bbox.x0 < height)
+        .sort((a, b) => offset(label, a.bbox) - offset(label, b.bbox));
+      const value = [first];
+      for (const word of row) {
+        const previous = value.at(-1).bbox;
+        if (word.bbox.x0 < previous.x1 - height * 0.5 || offset(previous, word.bbox) > height * 0.5) continue;
+        if (word.bbox.x0 - previous.x1 > height * 1.5) break;
+        value.push(word);
+      }
+      add(field, value.map(word => word.text).join(' '), Math.min(...value.map(word => word.confidence)));
     }
   }
 
-  if (!fields.bookingDate) {
-    const date = unlabelledHeaderDate(lines);
-    if (date) {
-      fields.bookingDate = date;
-      warnings.push('Verify manifest date: label was not read');
+  const total = findTotal(page);
+  if (total) {
+    const numbers = wordsAfter(total.bbox, page).row.filter(word => /\d/.test(word.text));
+    if (numbers.length >= 2) {
+      add('articles', numbers[0].text, numbers[0].confidence);
+      add('weight', numbers[1].text, numbers[1].confidence);
+    }
+  }
+  return readings;
+}
+
+// Areas of the page that hold each value, so that they can be read again close up.
+export function valueCells(data) {
+  const page = analyse(data);
+  const cells = [];
+  const cell = (fields, anchor, x0, x1) => {
+    const height = anchor.y1 - anchor.y0;
+    const middle = centre(anchor) + page.slope * ((x0 + x1) / 2 - (anchor.x0 + anchor.x1) / 2);
+    if (x1 > x0) cells.push({ fields, x0, x1, y0: middle - height * 1.1, y1: middle + height * 1.1 });
+  };
+
+  for (const field of Object.keys(LABELS)) {
+    const label = page.labels[field][0];
+    if (!label) continue;
+    const { row, end, height } = wordsAfter(label, page);
+    const start = row[0] ? row[0].bbox.x0 - height : label.x1 + height;
+    cell([field], label, Math.max(label.x1 + height * 0.3, start), Math.min(end - height * 0.5, start + height * 11));
+  }
+
+  const total = findTotal(page);
+  const weightHeader = total && page.words.find(word => letters(word).startsWith('weigh') && word.bbox.y1 < total.bbox.y0);
+  if (weightHeader) {
+    const height = total.bbox.y1 - total.bbox.y0;
+    cell(['articles', 'weight'], total.bbox, total.bbox.x1 + height, weightHeader.bbox.x1 + height);
+  }
+  return cells;
+}
+
+export function combineReadings(passes) {
+  const fields = {};
+  const warnings = [];
+  const readingsFor = field => passes.flatMap(pass => pass[field] || []);
+
+  for (const field of REQUIRED) {
+    const readings = readingsFor(field);
+    if (!readings.length) continue;
+    // "PUNEHUB" and "PUNE HUB" are the same reading with a space lost.
+    const scores = new Map();
+    for (const { value, confidence, repaired } of readings) {
+      const key = value.replace(/\s/g, '');
+      const score = scores.get(key) || { value, count: 0, confidence: 0, exact: false };
+      if (value.length > score.value.length) score.value = value;
+      score.count++;
+      score.confidence = Math.max(score.confidence, confidence);
+      score.exact ||= !repaired;
+      scores.set(key, score);
+    }
+    const [best, next] = [...scores.values()].sort((a, b) => b.count - a.count || b.confidence - a.confidence);
+    const isPlace = field === 'from' || field === 'to';
+    fields[field] = isPlace ? best.value.replace(/^([A-Z]{3,})HUB$/, '$1 HUB') : best.value;
+    // A value needs two agreeing readings. Stray text often differs every time, so a place
+    // only has to beat each alternative. One wrong digit tends to repeat, so numbers,
+    // dates and IDs need at least three quarters of the readings to agree.
+    const trusted = best.count >= 2 &&
+      (isPlace ? best.count > (next?.count || 0) : best.count >= 3 * (readings.length - best.count));
+    if (!trusted) {
+      warnings.push(scores.size > 1 ? `Conflicting readings for ${NAMES[field]}` : `Verify ${NAMES[field]}: read only once`);
+    } else if (!best.exact) {
+      warnings.push(`Verify ${NAMES[field]}: an unclear character was corrected`);
     }
   }
 
-  for (const [field, candidate] of Object.entries(totalCandidates(lines, words))) {
-    fields[field] = candidate.value;
-    if (candidate.confidence < 85) warnings.push(`Low-confidence ${NAMES[field]}`);
+  // With no advance, freight and balance match, so prefer a balance reading that does.
+  if (!fields.advance && fields.balance !== fields.freight &&
+      readingsFor('balance').some(reading => reading.value === fields.freight)) {
+    fields.balance = fields.freight;
+    warnings.push('Conflicting readings for balance');
   }
-
-  if (fields.freight && fields.balance && !fields.advance && Number(fields.freight) >= Number(fields.balance)) {
-    fields.advance = String(Number((Number(fields.freight) - Number(fields.balance)).toFixed(2)));
-  }
+  // The advance box is usually blank: equal freight and balance confirm there is none.
+  if (!fields.advance && fields.freight && fields.freight === fields.balance) fields.advance = '0';
   if (fields.freight && fields.advance && fields.balance &&
       Math.abs(Number(fields.freight) - Number(fields.advance) - Number(fields.balance)) > 0.01) {
     warnings.push('Freight, advance and balance do not match');
@@ -163,208 +230,91 @@ export function parseOcrData(data) {
   return { fields, warnings };
 }
 
-export function mergeFocusedResult(result, field, text) {
-  const value = cleanValue(field, text.trim());
-  if (!value || value === result.fields[field]) return result;
-  return {
-    fields: { ...result.fields, [field]: value },
-    warnings: [...new Set([
-      ...result.warnings.filter(warning => warning !== `Missing ${NAMES[field]}`),
-      `Verify ${NAMES[field]}: enhanced scan ${result.fields[field] ? 'disagrees' : 'found a value'}`,
-    ])],
-  };
+function labelScore(data) {
+  const page = analyse(data);
+  return page.all.length + (findTotal(page) ? 1 : 0);
 }
 
-export function mergeOcrResults(original, resized) {
-  const fields = { ...original.fields };
-  const warnings = [];
+/**
+ * Reads one slip. `load(width)` returns the photo's pixels scaled to about that width,
+ * and `recognize(image, pageSegmentationMode)` returns Tesseract page data.
+ */
+export async function readSlip(load, recognize, onProgress = () => {}) {
+  const cleaned = image => ({ ...image, data: cleanTableImage(image.data, image.width, image.height) });
 
-  for (const field of REQUIRED) {
-    const first = original.fields[field];
-    const second = resized.fields[field];
-    const firstWarnings = original.warnings.filter(warning =>
-      warning === `Low-confidence ${NAMES[field]}` || warning === `Conflicting readings for ${NAMES[field]}` ||
-      warning.startsWith(`Verify ${NAMES[field]}:`)
-    );
-    const secondWarnings = resized.warnings.filter(warning =>
-      warning === `Low-confidence ${NAMES[field]}` || warning === `Conflicting readings for ${NAMES[field]}` ||
-      warning.startsWith(`Verify ${NAMES[field]}:`)
-    );
+  // Photos are often taken sideways, so find the turn that makes the labels readable.
+  const preview = await load(1600);
+  let turn = 0;
+  let bestScore = -1;
+  for (const candidate of [0, 90, 270, 180]) {
+    const score = labelScore(await recognize(cleaned(rotateImage(preview, candidate)), '11'));
+    if (score > bestScore) [turn, bestScore] = [candidate, score];
+    if (score >= 4) break;
+  }
+  onProgress(20);
 
-    if (!first && second) fields[field] = second;
-    if (!first && !second) warnings.push(`Missing ${NAMES[field]}`);
-    else if (first && second && first !== second) warnings.push(`Conflicting readings for ${NAMES[field]}`);
-    else if (!first || !second) warnings.push(`Verify ${NAMES[field]}: only one scan read it`);
-    warnings.push(...firstWarnings, ...secondWarnings);
+  const sideways = turn === 90 || turn === 270;
+  const photo = rotateImage(await load(sideways ? 3200 * preview.width / preview.height : 3200), turn);
+  const clean = cleaned(photo);
+
+  const pages = [];
+  for (const mode of ['11', '3']) {
+    pages.push(await recognize(clean, mode));
+    onProgress(20 + pages.length * 30);
+  }
+  const passes = pages.map(readPage);
+
+  const cells = valueCells(pages[0]);
+  for (const [index, area] of cells.entries()) {
+    // The untouched photo sometimes shows a digit that border removal has damaged.
+    for (const source of [clean, photo]) {
+      const data = await recognize(cropImage(source, area), '7');
+      const text = data.text.trim();
+      const parts = area.fields.length > 1 ? text.match(/\d+(?:\.\d+)?/g) || [] : [text];
+      if (parts.length !== area.fields.length) continue;
+      passes.push(Object.fromEntries(area.fields.flatMap((field, position) => {
+        const reading = readValue(field, parts[position], data.confidence);
+        return reading ? [[field, [reading]]] : [];
+      })));
+    }
+    onProgress(80 + Math.round((index + 1) * 20 / cells.length));
   }
 
-  const balanceWarning = 'Freight, advance and balance do not match';
-  if (original.warnings.includes(balanceWarning) || resized.warnings.includes(balanceWarning)) {
-    warnings.push(balanceWarning);
-  }
-  return { fields, warnings: [...new Set(warnings)] };
-}
-
-function focusTargets(data, result) {
-  const lines = (data.lines || []).filter(line => line?.text?.trim());
-  return ['from', 'to', 'vehicleNumber'].flatMap(field => {
-    if (result.fields[field] && !result.warnings.includes(`Low-confidence ${NAMES[field]}`)) return [];
-    const label = lines.find(line => LABELS[field].test(line.text));
-    const value = label && rightOfLabel(label, lines);
-    return value?.bbox ? [{ field, bbox: value.bbox }] : [];
-  });
-}
-
-export function findTotalRowCrop(data) {
-  const lines = (data.lines || []).filter(line => line?.text?.trim() && line.bbox);
-  const article = lines.find(line => /\barticl/i.test(line.text));
-  const weight = lines.find(line => /\bweigh/i.test(line.text) && article &&
-    line.bbox.x0 > article.bbox.x0 &&
-    Math.abs(line.bbox.y0 - article.bbox.y0) < (article.bbox.y1 - article.bbox.y0) * 2);
-  if (!article || !weight) return null;
-  const height = article.bbox.y1 - article.bbox.y0;
-  if (height <= 0) return null;
-  const columnGap = weight.bbox.x0 - article.bbox.x0;
-  const dateHeader = lines.find(line => /\bconsignm/i.test(line.text) &&
-    line.bbox.x0 < article.bbox.x0 &&
-    line.bbox.x0 > article.bbox.x0 - columnGap * 2.5 &&
-    Math.abs(line.bbox.y0 - article.bbox.y0) < height * 3);
-  const footer = lines.find(line => /\bthc\s*\/\s*manifest\s+created\b/i.test(line.text) &&
-    line.bbox.y0 > article.bbox.y1);
-  if (!dateHeader || !footer) return null;
-  const crop = {
-    x0: Math.ceil(dateHeader.bbox.x0 - height * 0.9),
-    x1: Math.ceil(weight.bbox.x1 + height * 0.15),
-    y0: Math.floor(footer.bbox.y0 - height * 3),
-    y1: Math.ceil(footer.bbox.y0 - height * 1.35),
-  };
-  return crop.y0 > article.bbox.y1 ? crop : null;
-}
-
-async function cropForOcr(file, bbox, targetWidth) {
-  const bitmap = await createImageBitmap(file);
-  try {
-    const left = Math.max(0, bbox.x0);
-    const top = Math.max(0, bbox.y0);
-    const right = Math.min(bitmap.width, bbox.x1);
-    const bottom = Math.min(bitmap.height, bbox.y1);
-    const width = right - left;
-    const cropHeight = bottom - top;
-    if (width <= 0 || cropHeight <= 0) throw new Error('Invalid OCR crop');
-    const canvas = document.createElement('canvas');
-    canvas.width = targetWidth;
-    canvas.height = Math.max(1, Math.round(cropHeight * canvas.width / width));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Unable to prepare image');
-    context.drawImage(bitmap, left, top, width, cropHeight, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve, reject) => canvas.toBlob(
-      blob => blob ? resolve(blob) : reject(new Error('Unable to prepare OCR crop')), 'image/png'
-    ));
-  } finally {
-    bitmap.close();
-  }
-}
-
-function focusedValueCrop(bbox) {
-  const height = Math.max(1, bbox.y1 - bbox.y0);
-  return {
-    x0: Math.floor(bbox.x0 - height * 0.9),
-    y0: Math.floor(bbox.y0 - height * 0.45),
-    x1: Math.ceil(bbox.x1 + height * 1.35),
-    y1: Math.ceil(bbox.y1 + height * 0.15),
-  };
-}
-
-async function resizeForOcr(file) {
-  const bitmap = await createImageBitmap(file);
-  try {
-    if (bitmap.width <= 2500) return null;
-    const canvas = document.createElement('canvas');
-    canvas.width = 2500;
-    canvas.height = Math.max(1, Math.round(bitmap.height * canvas.width / bitmap.width));
-    const context = canvas.getContext('2d');
-    if (!context) throw new Error('Unable to prepare image');
-    context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    return await new Promise((resolve, reject) => canvas.toBlob(
-      blob => blob ? resolve(blob) : reject(new Error('Unable to resize image')),
-      'image/png'
-    ));
-  } finally {
-    bitmap.close();
-  }
+  return { text: pages[0].text, ...combineReadings(passes) };
 }
 
 export async function scanImage(file, onProgress) {
-  let resized = null;
-  let resizeError = '';
+  const bitmap = await createImageBitmap(file);
+  let worker;
   try {
-    resized = await resizeForOcr(file);
-  } catch (error) {
-    resizeError = `Image enhancement unavailable: ${error.message}`;
-  }
-  let pass = 0;
-  let reportPageProgress = true;
-  const passes = resized ? 2 : 1;
-  const worker = await createWorker('eng', 1, {
-    logger: message => {
-      if (reportPageProgress && message.status === 'recognizing text' && onProgress) {
-        onProgress(Math.round((pass + message.progress) * 80 / passes));
-      }
-    },
-  });
-  try {
-    await worker.setParameters({ tessedit_pageseg_mode: '11' });
-    const { data } = await worker.recognize(file);
-    const original = parseOcrData(data);
-    let result = original;
-    let text = data.text;
-    if (resizeError) result = { ...result, warnings: [...result.warnings, resizeError] };
-    if (resized) {
-      pass = 1;
-      try {
-        const enhanced = await worker.recognize(resized);
-        result = mergeOcrResults(original, parseOcrData(enhanced.data));
-        text = `Original image:\n${data.text}\nResized image:\n${enhanced.data.text}`;
-      } catch (error) {
-        result = { ...result, warnings: [...result.warnings, `Resized scan failed: ${error.message}`] };
-      }
-    }
-    reportPageProgress = false;
-    const targets = focusTargets(data, original);
-    const totalCrop = (!result.fields.articles || !result.fields.weight) && findTotalRowCrop(data);
-    const steps = targets.length + (totalCrop ? 1 : 0);
-    if (steps) await worker.setParameters({ tessedit_pageseg_mode: '7' });
-    for (const [index, target] of targets.entries()) {
-      try {
-        const crop = await cropForOcr(file, focusedValueCrop(target.bbox), 900);
-        const focused = await worker.recognize(crop);
-        text += `\nEnhanced ${NAMES[target.field]}:\n${focused.data.text}`;
-        result = mergeFocusedResult(result, target.field, focused.data.text);
-      } catch (error) {
-        result = { ...result, warnings: [...result.warnings, `Enhanced ${NAMES[target.field]} scan failed: ${error.message}`] };
-      }
-      onProgress?.(80 + Math.round((index + 1) * 20 / steps));
-    }
-    if (totalCrop) {
-      try {
-        const crop = await cropForOcr(file, totalCrop, Math.min(1800, (totalCrop.x1 - totalCrop.x0) * 5));
-        const focused = await worker.recognize(crop);
-        text += `\nEnhanced total row:\n${focused.data.text}`;
-        const totals = totalCandidates(focused.data.lines || [], focused.data.words || []);
-        for (const field of ['articles', 'weight']) {
-          if (totals[field] && !result.fields[field]) {
-            result = mergeFocusedResult(result, field, totals[field].value);
-          } else if (totals[field] && result.fields[field] !== totals[field].value) {
-            result.warnings = [...new Set([...result.warnings, `Conflicting readings for ${NAMES[field]}`])];
-          }
-        }
-      } catch (error) {
-        result = { ...result, warnings: [...result.warnings, `Enhanced totals scan failed: ${error.message}`] };
-      }
-    }
-    onProgress?.(100);
-    return { text, ...result };
+    worker = await createWorker('eng');
+    const draw = width => {
+      const height = Math.max(1, Math.round(bitmap.height * width / bitmap.width));
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true });
+      if (!context) throw new Error('Unable to prepare image');
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(bitmap, 0, 0, width, height);
+      return context.getImageData(0, 0, width, height);
+    };
+    // The canvas only shrinks large photos; enlarging is done by resizeImage.
+    const load = requested => {
+      const width = Math.round(Math.min(requested, bitmap.width * 2.5));
+      return width < bitmap.width ? draw(width) : resizeImage(draw(bitmap.width), width);
+    };
+    const recognize = async ({ data, width, height }, mode) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      canvas.getContext('2d').putImageData(new ImageData(data, width, height), 0, 0);
+      await worker.setParameters({ tessedit_pageseg_mode: mode });
+      return (await worker.recognize(canvas)).data;
+    };
+    return await readSlip(load, recognize, onProgress);
   } finally {
-    await worker.terminate();
+    bitmap.close();
+    await worker?.terminate();
   }
 }
