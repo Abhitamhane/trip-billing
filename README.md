@@ -23,6 +23,7 @@ npm run dev -- --host
 - Automatic freight balance calculation
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format
+- PDF invoice export (`Bill.pdf`) with totals, amount in words and a signature line; the business name, contact details, billing address and default customer come from `src/config.js`
 - JSON backup and restore
 - Indian-number amount-in-words calculation
 

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { EMPTY_TRIP } from './config';
+import { DEFAULT_CUSTOMER, EMPTY_TRIP } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 
@@ -18,7 +18,7 @@ export default function App() {
   const [saved] = useState(() => {
     try {
       const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      return { trips: Array.isArray(data?.trips) ? data.trips : [], customer: data?.customer || '', error: '' };
+      return { trips: Array.isArray(data?.trips) ? data.trips : [], customer: data?.customer || DEFAULT_CUSTOMER, error: '' };
     } catch {
       return { trips: [], customer: '', error: 'Saved data could not be restored. Restore a backup before adding trips.' };
     }
@@ -240,6 +240,20 @@ export default function App() {
     downloadFile(buildBillCsv(trips), 'Bill_Format.csv', 'text/csv;charset=utf-8');
   }
 
+  async function exportPdf() {
+    if (!trips.length) {
+      setStatus('Add at least one trip before exporting.');
+      return;
+    }
+    try {
+      // Loaded on demand so the PDF library does not slow the first page load.
+      const { buildBillPdf } = await import('./pdf');
+      buildBillPdf(trips, { billDate, customer }).save('Bill.pdf');
+    } catch (error) {
+      setStatus(`PDF export failed: ${error.message}`);
+    }
+  }
+
   function exportBackup() {
     downloadFile(JSON.stringify({ trips, customer }, null, 2), 'trip-billing-backup.json', 'application/json');
   }
@@ -252,7 +266,7 @@ export default function App() {
         const saved = JSON.parse(reader.result);
         if (!Array.isArray(saved.trips)) throw new Error('Backup is missing the trips list.');
         setTrips(saved.trips);
-        setCustomer(saved.customer || '');
+        setCustomer(saved.customer || DEFAULT_CUSTOMER);
         setStorageError(false);
         setStatus('Backup restored.');
       } catch (error) {
@@ -292,6 +306,7 @@ export default function App() {
           </label>
           <button className="button secondary" onClick={exportBackup}>Backup</button>
           <button className="button primary" onClick={exportCsv}>Export CSV</button>
+          <button className="button primary" onClick={exportPdf}>Export PDF</button>
         </div>
       </header>
 
