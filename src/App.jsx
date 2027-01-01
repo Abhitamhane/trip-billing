@@ -1,9 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CUSTOMER, EMPTY_TRIP, settleTrip } from './config';
+import { DEFAULT_CUSTOMER, EMPTY_TRIP, duplicateMessage, hasThcNumber, settleTrip, sortTrips } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
+import { runInParallel } from './parallel';
 
 const STORAGE_KEY = 'trip-billing-register-v1';
+
+// Date pickers use YYYY-MM-DD, while slips and bills use DD-MM-YYYY; this converts either way.
+const flipDate = date => date.split('-').reverse().join('-');
+
+const isReviewable = item => ['Needs review', 'Duplicate', 'Failed'].includes(item?.status);
+
+// The slip to show after `from`: one that is ready for review, otherwise any still unread.
+function nextSlip(items, from) {
+  const others = items.map((_, offset) => (from + 1 + offset) % items.length)
+    .filter(index => index !== from && items[index].status !== 'Added');
+  return others.find(index => isReviewable(items[index])) ?? others[0] ?? -1;
+}
+
+// Each read needs its own OCR engine and large images, so phones with little memory get fewer.
+const parallelReads = () => Math.max(1, Math.min(
+  navigator.deviceMemory <= 4 ? 2 : 3,
+  (navigator.hardwareConcurrency || 2) - 1,
+));
 
 function downloadFile(content, name, type) {
   const url = URL.createObjectURL(new Blob([content], { type }));
@@ -24,20 +43,39 @@ export default function App() {
     }
   });
   const [trips, setTrips] = useState(saved.trips);
-  const [form, setForm] = useState({ ...EMPTY_TRIP });
+  const [manualForm, setManualForm] = useState({ ...EMPTY_TRIP });
   const [queue, setQueue] = useState([]);
   const [activeIndex, setActiveIndex] = useState(-1);
-  const [ocrText, setOcrText] = useState('');
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState(saved.error);
   const [storageError, setStorageError] = useState(Boolean(saved.error));
   const [customer, setCustomer] = useState(saved.customer);
-  const [billDate, setBillDate] = useState(new Date().toISOString().slice(0, 10).split('-').reverse().join('-'));
+  // Held as YYYY-MM-DD for the date picker; en-CA formats today's local date that way.
+  const [billDate, setBillDate] = useState(() => new Date().toLocaleDateString('en-CA'));
   const [isReadingAll, setIsReadingAll] = useState(false);
   const [previewUrl, setPreviewUrl] = useState('');
+  const [isOpening, setIsOpening] = useState(false);
+  const busy = isReadingAll || isOpening;
   const cameraRef = useRef(null);
+  const pdfRef = useRef(null);
+  // Read all runs across many renders, so it checks duplicates against the latest register.
+  const tripsRef = useRef(trips);
+  tripsRef.current = trips;
+  const batchRef = useRef(false);
+  // Each slip keeps its own values, so a read finishing in the background cannot overwrite edits.
+  const active = queue[activeIndex];
+  const form = active ? { ...EMPTY_TRIP, ...active.fields } : manualForm;
+  const locked = active?.status === 'Added' || active?.status === 'Scanning' ||
+    (isReadingAll && active?.status === 'Waiting');
+  const slipNote = active?.error || active?.warnings?.join('; ') ||
+    (active?.status === 'Scanning' ? 'Still reading this slip...' :
+      isReadingAll && active?.status === 'Waiting' ? 'This slip is waiting to be read.' : '');
+  const isDuplicate = !locked && hasThcNumber(trips, form.thcNumber);
   const pendingCount = queue.filter(item => item.status === 'Waiting').length;
-  const activeFile = queue[activeIndex]?.file;
+  const activeFile = active?.file;
+  // Added slips are already in the register, so only the rest are listed.
+  const listed = queue.map((item, index) => ({ item, index })).filter(({ item }) => item.status !== 'Added');
+  const activePosition = listed.findIndex(({ index }) => index === activeIndex);
 
   useEffect(() => {
     if (!activeFile) {
@@ -49,6 +87,18 @@ export default function App() {
     return () => URL.revokeObjectURL(url);
   }, [activeFile]);
 
+  // Move on to a ready slip when there is nothing to review on the current one.
+  useEffect(() => {
+    const current = queue[activeIndex];
+    const unread = current?.status === 'Waiting' || current?.status === 'Scanning';
+    const ready = queue.findIndex(isReviewable);
+    if (ready >= 0 && (!current || current.status === 'Added' || (batchRef.current && unread))) {
+      setActiveIndex(ready);
+    } else if (current?.status === 'Added') {
+      setActiveIndex(nextSlip(queue, activeIndex));
+    }
+  }, [queue]);
+
   useEffect(() => {
     if (storageError) return;
     try {
@@ -58,14 +108,30 @@ export default function App() {
     }
   }, [trips, customer, storageError]);
 
+  // The register, CSV and PDF all list trips in this order.
+  const sortedTrips = useMemo(() => sortTrips(trips), [trips]);
+
   const totals = useMemo(() => trips.reduce((sum, trip) => ({
     freight: sum.freight + (Number(trip.freight) || 0),
     advance: sum.advance + (Number(trip.advance) || 0),
     balance: sum.balance + (Number(trip.balance) || 0),
   }), { freight: 0, advance: 0, balance: 0 }), [trips]);
 
+  function patchItem(index, changes) {
+    setQueue(previous => previous.map((entry, entryIndex) =>
+      entryIndex === index ? { ...entry, ...changes } : entry
+    ));
+  }
+
   function updateField(field, value) {
-    setForm(previous => settleTrip({ ...previous, [field]: value }));
+    const apply = fields => settleTrip({ ...EMPTY_TRIP, ...fields, [field]: value });
+    if (!active) {
+      setManualForm(apply);
+      return;
+    }
+    setQueue(previous => previous.map((entry, index) =>
+      index === activeIndex ? { ...entry, fields: apply(entry.fields) } : entry
+    ));
   }
 
   function addTrip(event) {
@@ -74,154 +140,146 @@ export default function App() {
       setStatus('Enter at least a manifest number or vehicle number.');
       return;
     }
+    if (isDuplicate) {
+      setStatus(duplicateMessage(form.thcNumber));
+      return;
+    }
     setTrips(previous => [...previous, { ...form }]);
-    setForm({ ...EMPTY_TRIP });
+    setManualForm({ ...EMPTY_TRIP });
     setStatus('Trip added to the register.');
   }
 
-  function removeTrip(index) {
-    setTrips(previous => previous.filter((_, tripIndex) => tripIndex !== index));
+  function removeTrip(target) {
+    setTrips(previous => previous.filter(trip => trip !== target));
   }
 
   async function processFiles(files) {
-    const images = Array.from(files).filter(file => file.type.startsWith('image/'));
+    const selected = Array.from(files);
+    if (!selected.length) return;
+    const images = [];
+    const errors = [];
+    setIsOpening(true);
+    for (const file of selected) {
+      if (file.type.startsWith('image/')) {
+        images.push(file);
+      } else if (file.type === 'application/pdf' || /\.pdf$/i.test(file.name)) {
+        try {
+          setStatus(`Opening ${file.name}...`);
+          const { pdfToImages } = await import('./pdfSlips');
+          images.push(...await pdfToImages(file, (page, total) =>
+            setStatus(`Opening ${file.name}: page ${page} of ${total}`)));
+        } catch (error) {
+          errors.push(`Could not open ${file.name}: ${error.message}`);
+        }
+      }
+    }
+    setIsOpening(false);
+    setStatus(errors.join('; ') || (images.length ? `${images.length} slip(s) loaded. Click Read all.` : ''));
     if (!images.length) return;
     const items = images.map(file => ({ file, name: file.name, status: 'Waiting', progress: 0 }));
     const firstNewIndex = queue.length;
     setQueue(previous => [...previous, ...items]);
-    if (activeIndex < 0) {
-      setActiveIndex(firstNewIndex);
-      setForm({ ...EMPTY_TRIP });
-      setOcrText('');
-    }
-  }
-
-  function selectPhoto(index) {
-    if (index === activeIndex) return;
-    if (activeIndex >= 0) {
-      setQueue(previous => previous.map((entry, entryIndex) =>
-        entryIndex === activeIndex && entry.status !== 'Added' ? { ...entry, fields: form } : entry
-      ));
-    }
-    setActiveIndex(index);
-    setForm({ ...EMPTY_TRIP, ...queue[index].fields });
-    setOcrText(queue[index].text || '');
-    setStatus(queue[index].error || queue[index].warnings?.join('; ') || '');
+    if (activeIndex < 0) setActiveIndex(firstNewIndex);
   }
 
   async function readAllPhotos() {
     if (!pendingCount || isReadingAll) return;
     setIsReadingAll(true);
-    if (activeIndex >= 0 && queue[activeIndex].status !== 'Added') {
-      setQueue(previous => previous.map((entry, index) =>
-        index === activeIndex ? { ...entry, fields: form } : entry
-      ));
-    }
-    let addedCount = 0;
-    let firstReview = null;
+    batchRef.current = true;
     const items = queue.map((item, index) => ({ ...item, index })).filter(item => item.status === 'Waiting');
+    const progressByItem = items.map(() => 0);
+    const duplicates = [];
+    let doneCount = 0;
+    let addedCount = 0;
+    let reviewCount = 0;
+    setProgress(1);
+    setStatus(`Reading ${items.length} slip(s). Review each one as soon as it is ready.`);
 
-    for (const [position, item] of items.entries()) {
-      const { index } = item;
-      setProgress(0);
-      setStatus(`Reading ${position + 1} of ${items.length}: ${item.name}`);
-      setQueue(previous => previous.map((entry, entryIndex) =>
-        entryIndex === index ? { ...entry, status: 'Scanning', progress: 0 } : entry
-      ));
+    await runInParallel(items, parallelReads(), async ({ index, file, name }, position) => {
+      patchItem(index, { status: 'Scanning' });
+      const report = value => {
+        progressByItem[position] = value;
+        setProgress(Math.max(1, Math.round(progressByItem.reduce((sum, part) => sum + part, 0) / items.length)));
+      };
 
       try {
-        const result = await scanImage(item.file, value => setProgress(value));
+        const result = await scanImage(file, report);
         const trip = { ...EMPTY_TRIP, ...result.fields };
-        const complete = result.warnings.length === 0;
+        const duplicate = hasThcNumber(tripsRef.current, trip.thcNumber);
+        const complete = !duplicate && result.warnings.length === 0;
         if (complete) {
+          tripsRef.current = [...tripsRef.current, trip];
           setTrips(previous => [...previous, trip]);
           addedCount++;
-        } else if (!firstReview) {
-          firstReview = { index, ...result, fields: trip };
+        } else {
+          reviewCount++;
+          if (duplicate) duplicates.push(trip.thcNumber);
         }
-        setQueue(previous => previous.map((entry, entryIndex) =>
-          entryIndex === index
-            ? { ...entry, status: complete ? 'Added' : 'Needs review', fields: trip, text: result.text, warnings: result.warnings, progress: 100 }
-            : entry
-        ));
+        patchItem(index, {
+          status: complete ? 'Added' : duplicate ? 'Duplicate' : 'Needs review',
+          fields: trip, text: result.text, warnings: result.warnings,
+        });
       } catch (error) {
-        const message = `Scan failed for ${item.name}: ${error.message}`;
-        if (!firstReview) firstReview = { index, fields: { ...EMPTY_TRIP }, text: '', error: message };
-        setQueue(previous => previous.map((entry, entryIndex) =>
-          entryIndex === index ? { ...entry, status: 'Failed', error: message } : entry
-        ));
+        reviewCount++;
+        patchItem(index, { status: 'Failed', error: `Scan failed for ${name}: ${error.message}` });
       }
-    }
 
+      report(100);
+      doneCount++;
+      setStatus(`Read ${doneCount} of ${items.length}: ${addedCount} added, ${reviewCount} held for review.`);
+    });
+
+    batchRef.current = false;
     setProgress(100);
     setIsReadingAll(false);
-    if (firstReview) {
-      setActiveIndex(firstReview.index);
-      setForm(firstReview.fields);
-      setOcrText(firstReview.text);
-      setStatus(`${addedCount} trip(s) added. ${firstReview.error || firstReview.warnings.join('; ')}`);
-    } else {
-      setActiveIndex(-1);
-      setForm({ ...EMPTY_TRIP });
-      setOcrText('');
-      setStatus(`${addedCount} trip(s) added to the register.`);
-    }
+    const held = reviewCount ? ` ${reviewCount} slip(s) held for review.` : '';
+    const skipped = duplicates.length ? ` Duplicate THC Number not added: ${duplicates.join(', ')}.` : '';
+    setStatus(`${addedCount} trip(s) added.${held}${skipped}`);
   }
 
   async function scanCurrent() {
-    if (activeIndex < 0 || activeIndex >= queue.length || queue[activeIndex].status === 'Added') return;
-    const item = queue[activeIndex];
+    if (!active || active.status === 'Added') return;
+    const index = activeIndex;
     setIsReadingAll(true);
-    setQueue(previous => previous.map((entry, index) => index === activeIndex ? { ...entry, status: 'Scanning' } : entry));
-    setProgress(0);
-    setStatus(`Reading ${item.name}...`);
+    patchItem(index, { status: 'Scanning', warnings: [], error: '' });
+    setProgress(1);
+    setStatus(`Reading ${active.name}...`);
     try {
-      const result = await scanImage(item.file, value => setProgress(value));
-      setOcrText(result.text);
-      const fields = { ...EMPTY_TRIP, ...result.fields };
-      setForm(fields);
-      setQueue(previous => previous.map((entry, index) => index === activeIndex
-        ? { ...entry, status: 'Needs review', fields, text: result.text, warnings: result.warnings, error: '', progress: 100 }
-        : entry));
-      setStatus(result.warnings.length ? result.warnings.join('; ') : 'Review the extracted values before saving.');
+      const result = await scanImage(active.file, value => setProgress(value));
+      patchItem(index, {
+        status: 'Needs review', fields: { ...EMPTY_TRIP, ...result.fields },
+        text: result.text, warnings: result.warnings,
+      });
+      setStatus(result.warnings.length ? '' : 'Review the extracted values before saving.');
     } catch (error) {
-      const message = `Scan failed for ${item.name}: ${error.message}`;
-      setQueue(previous => previous.map((entry, index) => index === activeIndex ? { ...entry, status: 'Failed', error: message } : entry));
-      setStatus(message);
+      patchItem(index, { status: 'Failed', error: `Scan failed for ${active.name}: ${error.message}` });
+      setStatus('');
     } finally {
+      setProgress(100);
       setIsReadingAll(false);
     }
   }
 
-  function nextPhoto(items = queue) {
-    if (items === queue && activeIndex >= 0 && queue[activeIndex].status !== 'Added') {
-      items = queue.map((entry, index) => index === activeIndex ? { ...entry, fields: form } : entry);
-      setQueue(items);
-    }
-    const next = items.findIndex((entry, index) => index !== activeIndex && entry.status !== 'Added');
-    if (next >= 0) {
-      setActiveIndex(next);
-      setForm({ ...EMPTY_TRIP, ...items[next].fields });
-      setOcrText(items[next].text || '');
-      setStatus(items[next].error || items[next].warnings?.join('; ') || '');
-    } else {
-      setActiveIndex(-1);
-      setForm({ ...EMPTY_TRIP });
-      setOcrText('');
-      setStatus('Photo queue complete.');
-    }
+  function showNext(items) {
+    const next = nextSlip(items, activeIndex);
+    setActiveIndex(next);
+    if (next < 0 && !isReadingAll) setStatus('Photo queue complete.');
   }
 
   function saveAndNext() {
-    if (queue[activeIndex]?.status === 'Added') return;
+    if (locked) return;
     if (!form.thcNumber && !form.vehicleNumber) {
       setStatus('Review and enter at least a manifest number or vehicle number.');
       return;
     }
-    setTrips(previous => [...previous, { ...form }]);
-    const items = queue.map((entry, index) => index === activeIndex ? { ...entry, status: 'Added', fields: form } : entry);
-    setQueue(items);
-    nextPhoto(items);
+    if (isDuplicate) {
+      setStatus(duplicateMessage(form.thcNumber));
+      return;
+    }
+    tripsRef.current = [...tripsRef.current, form];
+    setTrips(previous => [...previous, form]);
+    patchItem(activeIndex, { status: 'Added', fields: form });
+    showNext(queue.map((entry, index) => index === activeIndex ? { ...entry, status: 'Added' } : entry));
   }
 
   function exportCsv() {
@@ -229,7 +287,7 @@ export default function App() {
       setStatus('Add at least one trip before exporting.');
       return;
     }
-    downloadFile(buildBillCsv(trips), 'Bill_Format.csv', 'text/csv;charset=utf-8');
+    downloadFile(buildBillCsv(sortedTrips), 'Bill_Format.csv', 'text/csv;charset=utf-8');
   }
 
   async function exportPdf() {
@@ -240,7 +298,7 @@ export default function App() {
     try {
       // Loaded on demand so the PDF library does not slow the first page load.
       const { buildBillPdf } = await import('./pdf');
-      buildBillPdf(trips, { billDate, customer }).save('Bill.pdf');
+      buildBillPdf(sortedTrips, { billDate: flipDate(billDate), customer }).save('Bill.pdf');
     } catch (error) {
       setStatus(`PDF export failed: ${error.message}`);
     }
@@ -269,7 +327,7 @@ export default function App() {
   }
 
   const fields = [
-    ['bookingDate', 'Booking Date', 'text', 'DD-MM-YYYY'],
+    ['bookingDate', 'Booking Date', 'date'],
     ['vehicleNumber', 'Vehicle Number', 'text', 'MH14...'],
     ['thcNumber', 'Manifest / THC Number', 'text', 'CKN-...'],
     ['from', 'Manifest From', 'text', 'PUNE HUB'],
@@ -307,16 +365,31 @@ export default function App() {
               <span className="eyebrow">1. Capture manifest</span>
               <h2>Scan a trip slip</h2>
             </div>
-            {queue.length > 0 && <span className="queue-count">
-              {activeIndex >= 0 ? `${activeIndex + 1} / ${queue.length}` : `${queue.length} photos`}
+            {listed.length > 0 && <span className="queue-count">
+              {activePosition >= 0 ? `${activePosition + 1} / ${listed.length}` : `${listed.length} photos`}
             </span>}
           </div>
 
           <div className="capture-row">
-            <button className="button scan-button" disabled={isReadingAll} onClick={() => cameraRef.current?.click()}>
+            <button className="button scan-button" disabled={busy} onClick={() => cameraRef.current?.click()}>
               <span className="camera-icon" aria-hidden="true">◎</span>
-              {queue.length ? 'Add photos' : 'Choose or capture photos'}
+              {listed.length ? 'Add photos' : 'Choose or capture photos'}
             </button>
+            <button className="button secondary" disabled={busy} onClick={() => pdfRef.current?.click()}>
+              {isOpening ? 'Opening...' : 'Add PDF'}
+            </button>
+            <input
+              ref={pdfRef}
+              type="file"
+              accept=".pdf,application/pdf"
+              multiple
+              hidden
+              disabled={busy}
+              onChange={event => {
+                processFiles(event.target.files);
+                event.target.value = '';
+              }}
+            />
             <input
               ref={cameraRef}
               type="file"
@@ -324,18 +397,18 @@ export default function App() {
               capture="environment"
               multiple
               hidden
-              disabled={isReadingAll}
+              disabled={busy}
               onChange={event => {
                 processFiles(event.target.files);
                 event.target.value = '';
               }}
             />
-            {queue.length > 0 && (
+            {listed.length > 0 && (
               <>
-                <button className="button primary" onClick={readAllPhotos} disabled={isReadingAll || !pendingCount}>
+                <button className="button primary" onClick={readAllPhotos} disabled={busy || !pendingCount}>
                   {isReadingAll ? 'Reading...' : `Read all (${pendingCount})`}
                 </button>
-                <button className="button secondary" onClick={scanCurrent} disabled={activeIndex < 0 || isReadingAll || queue[activeIndex]?.status === 'Added'}>Read selected</button>
+                <button className="button secondary" onClick={scanCurrent} disabled={!active || busy || active.status === 'Added'}>Read selected</button>
               </>
             )}
           </div>
@@ -344,16 +417,15 @@ export default function App() {
             <div className="progress"><span style={{ width: `${progress}%` }} /></div>
           )}
 
-          {queue.length > 0 && (
+          {listed.length > 0 && (
             <div className="queue">
-              {queue.map((item, index) => (
+              {listed.map(({ item, index }, position) => (
                 <button
                   key={`${item.name}-${index}`}
                   className={`queue-item ${index === activeIndex ? 'active' : ''}`}
-                  disabled={isReadingAll}
-                  onClick={() => selectPhoto(index)}
+                  onClick={() => setActiveIndex(index)}
                 >
-                  <span>{index + 1}</span>
+                  <span>{position + 1}</span>
                   <div><strong>{item.name}</strong><small>{item.status}</small></div>
                 </button>
               ))}
@@ -376,10 +448,10 @@ export default function App() {
                     <span>{label}</span>
                     <input
                       type={type}
-                      value={form[field]}
+                      value={type === 'date' ? flipDate(form[field]) : form[field]}
                       placeholder={placeholder}
-                      disabled={isReadingAll || queue[activeIndex]?.status === 'Added'}
-                      onChange={event => updateField(field, event.target.value)}
+                      disabled={locked}
+                      onChange={event => updateField(field, type === 'date' ? flipDate(event.target.value) : event.target.value)}
                     />
                   </label>
                 ))}
@@ -388,14 +460,15 @@ export default function App() {
                 <span>Route</span>
                 <strong>{form.from && form.to ? `${form.from} to ${form.to}` : 'Enter origin and destination'}</strong>
               </div>
+              {isDuplicate && <div className="form-error" role="alert">{duplicateMessage(form.thcNumber)}</div>}
               <div className="form-actions">
-                {queue.length > 0 && activeIndex >= 0 ? (
+                {active ? (
                   <>
-                    <button type="button" className="button secondary" disabled={isReadingAll} onClick={() => nextPhoto()}>Skip</button>
-                    <button type="button" className="button primary" disabled={isReadingAll || queue[activeIndex]?.status === 'Added'} onClick={saveAndNext}>Save & next</button>
+                    <button type="button" className="button secondary" onClick={() => showNext(queue)}>Skip</button>
+                    <button type="button" className="button primary" disabled={locked} onClick={saveAndNext}>Save & next</button>
                   </>
                 ) : (
-                  <button type="submit" className="button primary" disabled={isReadingAll}>Add to register</button>
+                  <button type="submit" className="button primary">Add to register</button>
                 )}
               </div>
             </form>
@@ -410,15 +483,17 @@ export default function App() {
             </div>
             {previewUrl && (
               <a className="slip-preview" href={previewUrl} target="_blank" rel="noreferrer">
-                <img src={previewUrl} alt={`Selected slip: ${queue[activeIndex]?.name}`} />
+                <img src={previewUrl} alt={`Selected slip: ${active?.name}`} />
                 <span>Open photo at full size</span>
               </a>
             )}
             <textarea
-              value={ocrText}
-              onChange={event => setOcrText(event.target.value)}
+              value={active?.text || ''}
+              readOnly={!active}
+              onChange={event => patchItem(activeIndex, { text: event.target.value })}
               placeholder="Scanned text will appear here..."
             />
+            {slipNote && <div className="status">{slipNote}</div>}
             {status && <div className="status" role="status">{status}</div>}
           </aside>
         </div>
@@ -430,7 +505,7 @@ export default function App() {
               <h2>Trips <span>{trips.length}</span></h2>
             </div>
             <div className="bill-meta">
-              <label>Bill date<input value={billDate} onChange={event => setBillDate(event.target.value)} /></label>
+              <label>Bill date<input type="date" value={billDate} onChange={event => setBillDate(event.target.value)} /></label>
               <label>Customer<input value={customer} onChange={event => setCustomer(event.target.value)} placeholder="Customer name" /></label>
             </div>
           </div>
@@ -444,12 +519,12 @@ export default function App() {
                 </tr>
               </thead>
               <tbody>
-                {trips.map((trip, index) => (
+                {sortedTrips.map((trip, index) => (
                   <tr key={`${trip.thcNumber}-${index}`}>
                     <td>{trip.bookingDate}</td><td>{trip.vehicleNumber}</td><td>{trip.thcNumber}</td>
                     <td>{trip.from}</td><td>{trip.to}</td><td>{trip.weight}</td><td>{trip.articles}</td>
                     <td>{trip.freight}</td><td>{trip.advance}</td><td className="balance">{trip.balance}</td>
-                    <td><button className="remove" onClick={() => removeTrip(index)} aria-label={`Remove trip ${index + 1}`}>×</button></td>
+                    <td><button className="remove" onClick={() => removeTrip(trip)} aria-label={`Remove trip ${index + 1}`}>×</button></td>
                   </tr>
                 ))}
                 {!trips.length && (

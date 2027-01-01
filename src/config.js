@@ -25,3 +25,18 @@ export const EMPTY_TRIP = {
 
 // No advance is ever paid, so the balance is always the full freight.
 export const settleTrip = trip => ({ ...trip, advance: '0', balance: trip.freight || '' });
+
+const thcKey = value => String(value || '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+
+export const hasThcNumber = (trips, thcNumber) =>
+  Boolean(thcKey(thcNumber)) && trips.some(trip => thcKey(trip.thcNumber) === thcKey(thcNumber));
+
+export const duplicateMessage = thcNumber =>
+  `THC Number ${thcNumber} is already in the billing register, so it was not added.`;
+
+// Dates are DD-MM-YYYY; trips without one go last.
+const dateKey = date => date ? date.split('-').reverse().join('-') : '9999';
+
+export const sortTrips = trips => [...trips].sort((a, b) =>
+  dateKey(a.bookingDate).localeCompare(dateKey(b.bookingDate)) ||
+  String(a.thcNumber || '').localeCompare(String(b.thcNumber || ''), 'en', { numeric: true }));

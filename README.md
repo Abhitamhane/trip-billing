@@ -20,6 +20,11 @@ npm run dev -- --host
 - Manual trip entry
 - Multi-photo manifest queue
 - Browser-based OCR through Tesseract.js
+- PDF of scanned slips (one slip per page): **Add PDF**, then **Read all**; pages that need checking are held for review
+- **Read all** reads two or three slips at once, and each one can be reviewed as soon as it is ready
+- Added slips leave the photo list, so it shows only the ones still to be handled
+- The billing register, CSV and PDF are sorted by booking date, then THC Number
+- A THC Number already in the billing register is not added again, and an error is shown
 - Freight advance is always 0 and the balance always equals the freight, including for saved trips and restored backups
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format

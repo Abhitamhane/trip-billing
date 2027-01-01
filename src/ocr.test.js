@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { hasThcNumber, sortTrips } from './config.js';
+import { runInParallel } from './parallel.js';
 import { cleanTableImage, rotateImage } from './image.js';
 import { combineReadings, readPage, readValue } from './ocr.js';
 
@@ -71,6 +73,33 @@ test('ignores any advance and bills the full freight, flagging a different print
   assert.equal(result.fields.advance, '0');
   assert.equal(result.fields.balance, '900');
   assert.deepEqual(result.warnings, ['Verify freight: the printed balance is different']);
+});
+
+test('matches a THC number already in the register however it was typed', () => {
+  assert.equal(hasThcNumber([slip], ' pne 91201444'), true);
+  assert.equal(hasThcNumber([slip], 'PNE-91201445'), false);
+  assert.equal(hasThcNumber([{ thcNumber: '' }], ''), false);
+});
+
+test('sorts by booking date, then THC number, with undated trips last', () => {
+  const trip = (bookingDate, thcNumber) => ({ bookingDate, thcNumber });
+  const sorted = sortTrips([trip('', 'PNE-1'), trip('02-01-2027', 'PNE-3'),
+    trip('15-12-2026', 'PNE-10'), trip('15-12-2026', 'PNE-9')]);
+  assert.deepEqual(sorted.map(({ thcNumber }) => thcNumber), ['PNE-9', 'PNE-10', 'PNE-3', 'PNE-1']);
+});
+
+test('reads several slips at once and hands each over as soon as it is done', async () => {
+  const finished = [];
+  let running = 0;
+  let most = 0;
+  await runInParallel([30, 5, 5, 5], 2, async (delay, position) => {
+    most = Math.max(most, ++running);
+    await new Promise(resolve => setTimeout(resolve, delay));
+    running--;
+    finished.push(position);
+  });
+  assert.equal(most, 2);
+  assert.deepEqual(finished, [1, 2, 3, 0]);
 });
 
 test('turns a sideways image clockwise', () => {
