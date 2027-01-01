@@ -31,6 +31,7 @@ npm run dev -- --host
 - CSV export using the 11-column `Bill_Format.csv` format
 - PDF invoice export (`Bill.pdf`) matching the printed invoice layout (Letter, portrait); the business name, contact details, billing address and default customer come from `src/config.js`
 - The eye icon on a billing register row opens that trip's slip photo in a popup, fitted to the screen, without leaving your place in the page. **Rotate** turns a sideways photo a quarter turn at a time (the saved photo is not changed). Photos are kept in this browser only; they are not part of the JSON backup
+- **Clear all / New Register** (asks first) removes all trips, scans and slip photos and resets the bill date; the customer name is kept
 - JSON backup and restore
 - Indian-number amount-in-words calculation
 

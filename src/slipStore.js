@@ -27,3 +27,4 @@ export const newSlipId = () => `${Date.now().toString(36)}-${Math.random().toStr
 export const saveSlip = (id, slip) => run('readwrite', store => store.put(slip, id));
 export const loadSlip = id => run('readonly', store => store.get(id));
 export const deleteSlip = id => run('readwrite', store => store.delete(id));
+export const clearSlips = () => run('readwrite', store => store.clear());

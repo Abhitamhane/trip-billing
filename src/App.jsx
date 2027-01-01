@@ -4,7 +4,7 @@ import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 import { runInParallel } from './parallel';
 import PhotoViewer from './PhotoViewer';
-import { deleteSlip, loadSlip, newSlipId, saveSlip } from './slipStore';
+import { clearSlips, deleteSlip, loadSlip, newSlipId, saveSlip } from './slipStore';
 
 const STORAGE_KEY = 'trip-billing-register-v1';
 
@@ -183,6 +183,21 @@ export default function App() {
     setTrips(previous => [...previous, { ...form }]);
     setManualForm({ ...EMPTY_TRIP });
     setStatus('Trip added to the register.');
+  }
+
+  function startNewRegister() {
+    if (!window.confirm('Clear all trips, scans and slip photos and start a new register? This cannot be undone. Use Backup or Export first if you need the current data (photos are not included).')) return;
+    tripsRef.current = [];
+    setTrips([]);
+    setQueue([]);
+    setActiveIndex(-1);
+    setManualForm({ ...EMPTY_TRIP });
+    setEditing(null);
+    setBillDate(new Date().toLocaleDateString('en-CA'));
+    setProgress(0);
+    setStorageError(false);
+    setStatus('New register started.');
+    clearSlips().catch(() => setStatus('New register started, but the old slip photos could not be deleted.'));
   }
 
   function removeTrip(target) {
@@ -427,6 +442,7 @@ export default function App() {
           </div>
         </div>
         <div className="header-actions">
+          <button className="button secondary" onClick={startNewRegister} disabled={busy}>Clear all / New Register</button>
           <label className="button secondary">
             Restore
             <input type="file" accept=".json,application/json" disabled={isReadingAll} onChange={event => restoreBackup(event.target.files[0])} hidden />
