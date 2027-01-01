@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+ScanSlip.jpeg
+ScanSlips/
+*.jpg
+*.jpeg
+*.csv
+trip-billing-backup*.json
+trip-billing-handoff.md
+eng.traineddata
