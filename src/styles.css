@@ -122,20 +122,7 @@ tfoot td { border-top: 1px solid #dde5df; border-bottom: 0; background: #f4f7f5;
 .grand-total span { color: #d4e4dc; }
 .amount-words { text-align: right; color: #718078; font-size: 12px; margin: 10px 0 0; }
 
-a.button { text-decoration: none; }
-.field select, .field textarea { width: 100%; border: 1px solid #d7e0da; border-radius: 7px; background: #fbfcfb; padding: 8px 10px; color: #1b2b25; font: inherit; }
-.field select { height: 40px; }
-.field textarea { resize: vertical; }
-.field.wide { grid-column: span 2; }
-.saved-table { min-width: 520px; }
-.home-cards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; }
-.home-cards a { display: flex; flex-direction: column; gap: 8px; min-height: 130px; justify-content: center; padding: 22px; background: #fff; border: 1px solid #dde5df; border-radius: 12px; text-decoration: none; color: #365247; }
-.home-cards a:hover { border-color: #4c9879; background: #f4f8f6; }
-.home-cards strong { font-size: 18px; color: #245d49; }
-.home-cards span { font-size: 13px; color: #7a8982; }
-
 @media (max-width: 900px) {
-  .home-cards { grid-template-columns: 1fr; }
   .topbar { height: auto; min-height: 76px; padding: 12px 18px; align-items: flex-start; }
   .header-actions { flex-wrap: wrap; justify-content: flex-end; }
   main { padding: 16px 18px 36px; }

@@ -15,16 +15,6 @@ To open it from another phone or laptop on the same Wi-Fi:
 npm run dev -- --host
 ```
 
-## Start screen
-
-The app opens on three choices:
-
-1. **Trip Billing Register**: the slip scanning and billing flow described below.
-2. **Create Invoice**
-3. **Create Estimate / Quotation**
-
-Invoices and quotations have transport lines (date, vehicle, from, to, weight, freight), optional GST % and GSTIN, automatic numbers (`INV-001`, `QT-001`), a saved list you can reopen, and PDF download. The total is rounded to whole rupees. They are stored in this browser and included in the register's **Backup** and **Restore**.
-
 ## Features
 
 - Manual trip entry

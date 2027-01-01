@@ -4,7 +4,6 @@ import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 import { runInParallel } from './parallel';
 import PhotoViewer from './PhotoViewer';
-import { loadDocuments, storeDocuments } from './documents';
 import { deleteSlip, loadSlip, newSlipId, saveSlip } from './slipStore';
 
 const STORAGE_KEY = 'trip-billing-register-v1';
@@ -384,16 +383,7 @@ export default function App() {
   }
 
   function exportBackup() {
-    const backup = { trips, customer };
-    // Invoices and estimates are included unless their stored data cannot be read.
-    for (const [key, type] of [['invoices', 'invoice'], ['estimates', 'estimate']]) {
-      try {
-        backup[key] = loadDocuments(type);
-      } catch {
-        setStatus(`The backup does not include ${key}: their saved data could not be read.`);
-      }
-    }
-    downloadFile(JSON.stringify(backup, null, 2), 'trip-billing-backup.json', 'application/json');
+    downloadFile(JSON.stringify({ trips, customer }, null, 2), 'trip-billing-backup.json', 'application/json');
   }
 
   function restoreBackup(file) {
@@ -406,8 +396,6 @@ export default function App() {
         setTrips(saved.trips.map(settleTrip));
         setEditing(null);
         setCustomer(saved.customer || DEFAULT_CUSTOMER);
-        if (Array.isArray(saved.invoices)) storeDocuments('invoice', saved.invoices);
-        if (Array.isArray(saved.estimates)) storeDocuments('estimate', saved.estimates);
         setStorageError(false);
         setStatus('Backup restored.');
       } catch (error) {
@@ -439,7 +427,6 @@ export default function App() {
           </div>
         </div>
         <div className="header-actions">
-          <a className="button secondary" href="#/">Home</a>
           <label className="button secondary">
             Restore
             <input type="file" accept=".json,application/json" disabled={isReadingAll} onChange={event => restoreBackup(event.target.files[0])} hidden />
