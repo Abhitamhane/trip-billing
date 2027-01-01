@@ -434,7 +434,7 @@ export default function App() {
             <table>
               <thead>
                 <tr>
-                  <th>Date</th><th>Vehicle</th><th>THC</th><th>From</th><th>To</th>
+                  <th>Date</th><th>Vehicle Number</th><th>THC Number</th><th>From</th><th>To</th>
                   <th>Weight</th><th>Articles</th><th>Freight</th><th>Advance</th><th>Balance</th><th></th>
                 </tr>
               </thead>
