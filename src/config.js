@@ -19,6 +19,9 @@ export const EMPTY_TRIP = {
   weight: '',
   articles: '',
   freight: '',
-  advance: '',
+  advance: '0',
   balance: '',
 };
+
+// No advance is ever paid, so the balance is always the full freight.
+export const settleTrip = trip => ({ ...trip, advance: '0', balance: trip.freight || '' });

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { DEFAULT_CUSTOMER, EMPTY_TRIP } from './config';
+import { DEFAULT_CUSTOMER, EMPTY_TRIP, settleTrip } from './config';
 import { amountInWords, buildBillCsv } from './export';
 import { scanImage } from './ocr';
 
@@ -18,7 +18,7 @@ export default function App() {
   const [saved] = useState(() => {
     try {
       const data = JSON.parse(localStorage.getItem(STORAGE_KEY));
-      return { trips: Array.isArray(data?.trips) ? data.trips : [], customer: data?.customer || DEFAULT_CUSTOMER, error: '' };
+      return { trips: Array.isArray(data?.trips) ? data.trips.map(settleTrip) : [], customer: data?.customer || DEFAULT_CUSTOMER, error: '' };
     } catch {
       return { trips: [], customer: '', error: 'Saved data could not be restored. Restore a backup before adding trips.' };
     }
@@ -65,15 +65,7 @@ export default function App() {
   }), { freight: 0, advance: 0, balance: 0 }), [trips]);
 
   function updateField(field, value) {
-    setForm(previous => {
-      const next = { ...previous, [field]: value };
-      if (field === 'freight' || field === 'advance') {
-        next.balance = next.freight && next.advance !== ''
-          ? String(Number((Number(next.freight) - Number(next.advance)).toFixed(2)))
-          : '';
-      }
-      return next;
-    });
+    setForm(previous => settleTrip({ ...previous, [field]: value }));
   }
 
   function addTrip(event) {
@@ -265,7 +257,7 @@ export default function App() {
       try {
         const saved = JSON.parse(reader.result);
         if (!Array.isArray(saved.trips)) throw new Error('Backup is missing the trips list.');
-        setTrips(saved.trips);
+        setTrips(saved.trips.map(settleTrip));
         setCustomer(saved.customer || DEFAULT_CUSTOMER);
         setStorageError(false);
         setStatus('Backup restored.');
@@ -285,8 +277,6 @@ export default function App() {
     ['weight', 'Actual Weight', 'number', '1030'],
     ['articles', 'No. of Articles', 'number', '44'],
     ['freight', 'Freight Amount', 'number', '1600'],
-    ['advance', 'Freight Advance', 'number', '0'],
-    ['balance', 'Freight Balance', 'number', '1600'],
   ];
 
   return (

@@ -45,7 +45,7 @@ test('repairs an "L" read as "1" in a number plate and marks it', () => {
     { value: 'MH14JL9364', confidence: 80, repaired: true });
 });
 
-test('accepts agreeing readings and assumes no advance when freight equals balance', () => {
+test('accepts agreeing readings with no advance', () => {
   const result = combineReadings([pass(), pass()]);
   assert.deepEqual(result.fields, { ...slip, advance: '0' });
   assert.deepEqual(result.warnings, []);
@@ -66,10 +66,11 @@ test('flags evenly split and single readings', () => {
   assert.ok(repeated.warnings.includes('Conflicting readings for total weight'));
 });
 
-test('prefers a balance reading equal to the freight, but flags it', () => {
-  const result = combineReadings([pass({ balance: '800' }), pass({ balance: '800' }), pass()]);
+test('ignores any advance and bills the full freight, flagging a different printed balance', () => {
+  const result = combineReadings([pass({ advance: '100', balance: '800' }), pass({ advance: '100', balance: '800' })]);
+  assert.equal(result.fields.advance, '0');
   assert.equal(result.fields.balance, '900');
-  assert.ok(result.warnings.includes('Conflicting readings for balance'));
+  assert.deepEqual(result.warnings, ['Verify freight: the printed balance is different']);
 });
 
 test('turns a sideways image clockwise', () => {

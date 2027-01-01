@@ -1,4 +1,5 @@
 import { createWorker } from 'tesseract.js';
+import { settleTrip } from './config.js';
 import { cleanTableImage, cropImage, resizeImage, rotateImage } from './image.js';
 
 const LABELS = {
@@ -19,11 +20,11 @@ const OTHER_LABELS = [
 // Labels printed side by side, used to measure how tilted the photo is.
 const SAME_ROW = [['thcNumber', 'from'], ['from', 'to'], ['freight', 'advance'], ['advance', 'balance']];
 
-const REQUIRED = ['thcNumber', 'bookingDate', 'vehicleNumber', 'from', 'to', 'weight', 'articles', 'freight', 'advance', 'balance'];
+const REQUIRED = ['thcNumber', 'bookingDate', 'vehicleNumber', 'from', 'to', 'weight', 'articles', 'freight'];
 const NAMES = {
   thcNumber: 'manifest number', bookingDate: 'manifest date', vehicleNumber: 'vehicle number',
   from: 'origin', to: 'destination', weight: 'total weight', articles: 'total articles',
-  freight: 'freight', advance: 'advance', balance: 'balance',
+  freight: 'freight',
 };
 
 function cleanValue(field, value) {
@@ -163,7 +164,7 @@ export function valueCells(data) {
 
   for (const field of Object.keys(LABELS)) {
     const label = page.labels[field][0];
-    if (!label) continue;
+    if (!label || field === 'advance') continue;
     const { row, end, height } = wordsAfter(label, page);
     const start = row[0] ? row[0].bbox.x0 - height : label.x1 + height;
     cell([field], label, Math.max(label.x1 + height * 0.3, start), Math.min(end - height * 0.5, start + height * 11));
@@ -212,22 +213,15 @@ export function combineReadings(passes) {
     }
   }
 
-  // With no advance, freight and balance match, so prefer a balance reading that does.
-  if (!fields.advance && fields.balance !== fields.freight &&
-      readingsFor('balance').some(reading => reading.value === fields.freight)) {
-    fields.balance = fields.freight;
-    warnings.push('Conflicting readings for balance');
-  }
-  // The advance box is usually blank: equal freight and balance confirm there is none.
-  if (!fields.advance && fields.freight && fields.freight === fields.balance) fields.advance = '0';
-  if (fields.freight && fields.advance && fields.balance &&
-      Math.abs(Number(fields.freight) - Number(fields.advance) - Number(fields.balance)) > 0.01) {
-    warnings.push('Freight, advance and balance do not match');
+  // The printed balance is not billed, but it catches a misread freight.
+  const balances = readingsFor('balance');
+  if (fields.freight && balances.length && !balances.some(reading => reading.value === fields.freight)) {
+    warnings.push('Verify freight: the printed balance is different');
   }
   for (const field of REQUIRED) {
     if (!fields[field]) warnings.push(`Missing ${NAMES[field]}`);
   }
-  return { fields, warnings };
+  return { fields: settleTrip(fields), warnings };
 }
 
 function labelScore(data) {

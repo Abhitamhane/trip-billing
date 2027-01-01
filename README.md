@@ -20,7 +20,7 @@ npm run dev -- --host
 - Manual trip entry
 - Multi-photo manifest queue
 - Browser-based OCR through Tesseract.js
-- Automatic freight balance calculation
+- Freight advance is always 0 and the balance always equals the freight, including for saved trips and restored backups
 - Local browser storage
 - CSV export using the 11-column `Bill_Format.csv` format
 - PDF invoice export (`Bill.pdf`) matching the printed invoice layout (Letter, portrait); the business name, contact details, billing address and default customer come from `src/config.js`
